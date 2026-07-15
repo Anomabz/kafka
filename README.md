@@ -1,12 +1,12 @@
 # SAPTO
 
 Aplikasi pelaporan Tridharma Universitas Sriwijaya. Menyajikan tabel-tabel
-akreditasi BAN-PT (Tabel 1 s.d. 8.f) beserta dashboard ringkasan, dibaca dari
-data Feeder/PDDikti yang sudah disinkronkan ke database.
+akreditasi BAN-PT (Tabel 1 s.d. 8.f), dibaca dari data Feeder/PDDikti yang sudah
+disinkronkan ke database. Tab default saat aplikasi dibuka adalah Tabel 1
+Kerjasama Tridharma - Pendidikan.
 
 Aplikasi bersifat **read-only**: tidak ada modul input data. Seluruh angka
 berasal dari mirror Feeder dan API Pangkalan Data UNSRI.
-
 
 ## Daftar isi
 
@@ -161,10 +161,16 @@ Alurnya:
 
 ### Cakupan data
 
-Cakupan **selalu diturunkan dari identitas SSO, tidak pernah dipercaya dari
-klien** (lihat `App\Support\SaptoUserContext`). Saat ini hanya level **prodi**
-yang ada; role `fakultas` dan `universitas` belum diimplementasikan. NIP yang
-tidak cocok **ditolak sepenuhnya**, bukan diturunkan ke akses penuh.
+Cakupan **selalu diturunkan dari identitas sesi, tidak pernah dipercaya dari
+klien** (lihat `App\Support\SaptoUserContext`). Ada dua level:
+
+| Role | Siapa | Cakupan |
+| --- | --- | --- |
+| `prodi` | Korprodi (NIP cocok di tabel `korprodi`) | Hanya prodi yang dipegang |
+| `universitas` | Akun admin (`users.is_admin = true`) | Seluruh fakultas/prodi |
+
+Role `fakultas` belum dipakai. NIP korprodi yang tidak cocok **ditolak
+sepenuhnya**, bukan diturunkan ke akses penuh.
 
 > **Catatan:** versi lama README mendokumentasikan header `X-SAPTO-Role`,
 > `X-SAPTO-Fakultas-Id`, dan `X-SAPTO-Program-Studi-Id` sebagai penentu role.
@@ -182,36 +188,47 @@ Kemungkinan balasan 403:
 | `Akun ini belum terdaftar sebagai koordinator program studi di SAPTO.` | NIP tidak ada di tabel `korprodi` |
 | `Program studi akun ini tidak ditemukan pada data referensi SAPTO.` | Prodi tidak ada di mirror Feeder (**biasanya karena database belum disinkron**) |
 
-### Login pengembangan
+### Akun admin dan impersonation
 
-Khusus `APP_ENV=local`, tersedia jalan pintas tanpa Keycloak (404 di lingkungan
-lain):
+Akun admin/developer SAPTO **tidak ada di Keycloak**. Login lewat form `/login`
+yang sama, tetapi kredensialnya dicek secara lokal: `username` dicocokkan ke
+`users.nomor_identitas` (dengan `is_admin = true`) dan password diverifikasi
+terhadap hash bcrypt di `users.password` — lihat
+`SsoController::attemptLocalAdminLogin()`.
 
-```bash
-# daftar korprodi yang bisa dipakai
-open http://localhost:8020/dev/login-as
+Untuk menguji tampilan sebagai korprodi tertentu, admin memakai fitur "login
+sebagai":
 
-# masuk sebagai NIP tertentu
-open http://localhost:8020/dev/login-as?nip=197910202010121003
+| Route | Keterangan |
+| --- | --- |
+| `GET /admin/login-as` | Daftar korprodi yang bisa dipakai |
+| `POST /admin/login-as` | Mulai menyamar sebagai satu NIP |
+| `POST /admin/stop-impersonating` | Kembali ke akun admin |
 
-# keluar
-open http://localhost:8020/dev/logout
-```
+Semuanya berada di balik `sso.auth` dan dikunci `is_admin`; akun non-admin
+dibalas **403**.
+
+> **Catatan:** route `/dev/login-as` yang ada di versi sebelumnya **sudah
+> dihapus**. Route itu di-gate `app()->environment('local')`, tetapi container
+> memang berjalan dengan `APP_ENV=local`, sehingga gate-nya tidak pernah aktif —
+> siapa pun yang bisa menjangkau aplikasi dapat menyamar menjadi korprodi mana
+> pun tanpa password. `/admin/login-as` adalah penggantinya.
 
 ## API
 
-Seluruh endpoint bersifat `GET`, **membutuhkan sesi SSO** (cookie), dan
-menerima parameter `ts` (tahun) serta `program_studi_id`.
+Seluruh endpoint bersifat `GET`, **membutuhkan sesi login** (cookie), dan
+menerima parameter `ts` (tahun) serta `program_studi_id`. Tanpa sesi: **401**.
+
+Paling mudah diuji lewat browser setelah login. Untuk `curl`, ambil cookie sesi
+dari form `/login` (butuh `_token` CSRF), lalu:
 
 ```bash
-# contoh: pakai cookie hasil dev/login-as
-curl -c c.txt "http://localhost:8020/dev/login-as?nip=197910202010121003"
-curl -b c.txt "http://localhost:8020/api/sapto/dashboard/summary?ts=2026"
+curl -b cookies.txt "http://localhost:8020/api/sapto/tables/ipk-lulusan/summary?ts=2026"
 ```
 
 | Endpoint | Keterangan |
 | --- | --- |
-| `/api/sapto/dashboard/summary` | Ringkasan dashboard + `available_years` |
+| `/api/sapto/dashboard/summary` | Ringkasan + `available_years` (halaman dashboard sudah dihapus, endpoint masih ada) |
 | `/api/sapto/program-studi` | Daftar program studi |
 | `/api/sapto/fakultas` | Daftar fakultas |
 | `/api/sapto/tables/kerjasama-pendidikan/summary` | Tabel 1 — Pendidikan |
