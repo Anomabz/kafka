@@ -22,9 +22,9 @@ berasal dari mirror Feeder dan API Pangkalan Data UNSRI.
 
 | Komponen | Keterangan |
 | --- | --- |
-| Laravel 13 (PHP 8.4.1+) | Backend dan render Blade |
+| Laravel 13 (PHP 8.5 di image Docker) | Backend dan render Blade |
 | Vite + Tailwind 4 | Aset frontend |
-| MySQL 8 | Mirror data Feeder |
+| MySQL 8 | Mirror data Feeder, dalam compose project ini sendiri |
 | Keycloak | SSO UNSRI (`portal-sso.unsri.ac.id`) |
 
 Data referensi (program studi, fakultas, dosen, mahasiswa) dibaca dari
@@ -33,31 +33,12 @@ Data referensi (program studi, fakultas, dosen, mahasiswa) dibaca dari
 cache. API Pangkalan Data (`PangkalanDataApiClient`) dipakai untuk data yang
 belum tersedia di mirror.
 
-Konsekuensinya: **tanpa database berisi hasil sync Feeder, seluruh tabel akan
-kosong dan API membalas 403**, meski aplikasi berjalan normal.
-
-### Ketergantungan lintas project di server
-
-Di server produksi, repo ini berjalan sebagai compose project **`sapto-prod`**
-(port 8020), tetapi databasenya **menumpang milik project `sapto`** (container
-`sapto-db-1`, port 8001) yang berisi hasil sync Feeder:
-
-```
-project sapto-prod (repo ini)          project sapto
-┌─────────────────────┐                ┌─────────────────────┐
-│ sapto-prod-app-1    │───────┐        │ sapto-app-1  :8001  │
-│           :8020     │       │        │ sapto-db-1 ◄────────┼── hasil sync Feeder
-│ sapto-prod-db-1     │       └────────┼─► (via network sapto_default)
-└─────────────────────┘                └─────────────────────┘
-```
-
-Inilah sebabnya `docker-compose.yml` memakai `DB_HOST: sapto-db-1` dan
-mendeklarasikan network `sapto_default` sebagai `external`. **Jangan diubah
-tanpa memindahkan sumber datanya lebih dulu** — mengarahkan `DB_HOST` ke service
-`db` lokal akan membuat aplikasi tetap jalan tetapi menampilkan database kosong.
-
-`sync.py` menyalin isi `database/database.sqlite` ke MySQL, dipakai saat
-memindahkan hasil sync antar-lingkungan.
+Konsekuensinya: **tanpa data hasil sync Feeder di tabel-tabel mirror (mis.
+`list_mahasiswa_lulus_do`, `program_studi`, `list_dosen`, dst.), tabel-tabel
+BAN-PT akan tampil kosong atau 0**, meski migrasi sudah jalan dan aplikasinya
+sendiri berjalan normal. Migrasi cuma membuat skema; isinya baru terisi
+lewat proses sync terpisah (`sync.py` untuk memindahkan `database/database.sqlite`
+ke MySQL, atau `php artisan sync:mahasiswa` untuk tabel `list_mahasiswa` saja).
 
 ## Menjalankan aplikasi
 
@@ -66,12 +47,36 @@ docker compose up -d --build
 ```
 
 Aplikasi tersedia di `http://localhost:8020`, phpMyAdmin di
-`http://localhost:8085` (server `db`, user `root`, password `rootpassword`).
+`http://localhost:8086` (server `db`, user `root`, password `rootpassword`).
+Db MySQL sendiri **tidak** publish port ke host (lihat komentar di
+`docker-compose.yml`) — kalau butuh akses langsung, lewat phpMyAdmin atau
+`docker compose exec db mysql -uroot -prootpassword sapto_db`.
 
 Menjalankan di luar Docker praktis tidak disarankan: `composer.json` menyatakan
-`"php": "^8.3"`, tetapi `composer.lock` menuntut **PHP >= 8.4.1**, sehingga
-`artisan` pada PHP 8.3 langsung gagal di `platform_check.php`. Image Docker
-memakai PHP 8.5.
+`"php": "^8.3"`, sedangkan image Docker memakai **PHP 8.5** — jalankan di PHP
+versi lain berisiko `artisan` gagal di pemeriksaan platform atau perilaku beda
+dari yang sebenarnya dipakai di server.
+
+Migrasi **otomatis berjalan saat container start** karena `docker-compose.yml`
+menyetel `RUN_MIGRATIONS: "${RUN_MIGRATIONS:-true}"` (lihat
+`docker/entrypoint.sh`) — beda dari `.env.example` yang defaultnya `false`
+untuk kasus menjalankan `artisan` di luar compose. Set `RUN_MIGRATIONS=false`
+lewat `.env` di root project ini kalau tidak ingin migrasi otomatis (mis. saat
+database sudah dikelola manual).
+
+```bash
+docker compose exec app php artisan migrate --seed --force   # kalau mau jalan manual
+```
+
+Seeder mengisi tabel `korprodi` dari `database/data/korprodi.csv` (98 baris).
+`ProgramStudiSeeder` sengaja dinonaktifkan — lihat penjelasannya di
+`database/seeders/DatabaseSeeder.php`.
+
+Entrypoint juga memanaskan cache tabel di latar belakang tiap kali container
+start (`php artisan sapto:warm` lalu `sapto:warm --prodi`, dua tahap: scope
+universitas dulu ~10 detik, baru ~97 scope korprodi ~7 menit) — supaya
+pengunjung pertama setelah cache habis tidak menanggung query berat (mis.
+`dosen-pembimbing-ta` full scan ~400rb baris).
 
 Aset frontend perlu dibangun sekali, jika tidak `/login` akan error 500
 (`Vite manifest not found`):
@@ -80,17 +85,6 @@ Aset frontend perlu dibangun sekali, jika tidak `/login` akan error 500
 npm install
 npm run build     # atau: npm run dev (HMR)
 ```
-
-Migrasi tidak berjalan otomatis kecuali `RUN_MIGRATIONS=true`. Untuk menyiapkan
-skema pada database kosong:
-
-```bash
-docker compose exec app php artisan migrate --seed --force
-```
-
-Seeder mengisi tabel `korprodi` dari `database/data/korprodi.csv` (98 baris).
-`ProgramStudiSeeder` sengaja dinonaktifkan — lihat penjelasannya di
-`database/seeders/DatabaseSeeder.php`.
 
 ## Konfigurasi
 
@@ -142,7 +136,8 @@ SAPTO_API_ACTIVITY_POOL_SIZE=20
 
 Naikkan `SAPTO_API_DATA_MAX_PAGES` dan `SAPTO_API_ACTIVITY_LOOKUP_LIMIT` bila
 ingin cakupan lebih luas. Respons menyertakan `source.partial` untuk menandai
-data yang masih terkena batas lookup.
+data yang masih terkena batas lookup atau butuh sumber tracer study alumni
+yang belum ada di sistem (lihat tabel 8.d/8.e di bawah).
 
 ## Autentikasi dan hak akses
 
@@ -172,14 +167,6 @@ klien** (lihat `App\Support\SaptoUserContext`). Ada dua level:
 Role `fakultas` belum dipakai. NIP korprodi yang tidak cocok **ditolak
 sepenuhnya**, bukan diturunkan ke akses penuh.
 
-> **Catatan:** versi lama README mendokumentasikan header `X-SAPTO-Role`,
-> `X-SAPTO-Fakultas-Id`, dan `X-SAPTO-Program-Studi-Id` sebagai penentu role.
-> Header itu **sudah dihapus** — dulu siapa pun bisa mengaku sebagai
-> `universitas` dan memperoleh akses penuh. Satu-satunya sisa adalah
-> `X-SAPTO-Program-Studi-Id`/`program_studi_id`, yang hanya dihormati untuk
-> korprodi dengan jabatan ganda, dan hanya bila menyebut prodi yang memang
-> dipegang NIP tersebut.
-
 Kemungkinan balasan 403:
 
 | Pesan | Sebab |
@@ -208,12 +195,6 @@ sebagai":
 Semuanya berada di balik `sso.auth` dan dikunci `is_admin`; akun non-admin
 dibalas **403**.
 
-> **Catatan:** route `/dev/login-as` yang ada di versi sebelumnya **sudah
-> dihapus**. Route itu di-gate `app()->environment('local')`, tetapi container
-> memang berjalan dengan `APP_ENV=local`, sehingga gate-nya tidak pernah aktif —
-> siapa pun yang bisa menjangkau aplikasi dapat menyamar menjadi korprodi mana
-> pun tanpa password. `/admin/login-as` adalah penggantinya.
-
 ## API
 
 Seluruh endpoint bersifat `GET`, **membutuhkan sesi login** (cookie), dan
@@ -239,13 +220,28 @@ curl -b cookies.txt "http://localhost:8020/api/sapto/tables/ipk-lulusan/summary?
 | `/api/sapto/tables/dosen-pembimbing-ta/detail` | Tabel 3.a.2 (rincian) |
 | `/api/sapto/tables/dosen-tidak-tetap/summary` | Tabel 3.a.4 |
 | `/api/sapto/tables/penelitian-dtps/summary` | Tabel 3.b.2 |
+| `/api/sapto/tables/publikasi-ilmiah-dtps/summary` | Tabel 3.b.4 — Publikasi Ilmiah DTPS |
+| `/api/sapto/tables/pagelaran-dtps/summary` | Tabel 3.b.4 — Pagelaran/Pameran/Presentasi DTPS |
 | `/api/sapto/tables/ipk-lulusan/summary` | Tabel 8.a |
+| `/api/sapto/tables/prestasi-akademik/summary` | Tabel 8.b.1 |
+| `/api/sapto/tables/prestasi-non-akademik/summary` | Tabel 8.b.2 |
 | `/api/sapto/tables/masa-studi/summary` | Tabel 8.c |
+| `/api/sapto/tables/waktu-tunggu/summary` | Tabel 8.d.1 — Waktu Tunggu Lulusan |
+| `/api/sapto/tables/kesesuaian-bidang-kerja/summary` | Tabel 8.d.2 — Kesesuaian Bidang Kerja Lulusan |
+| `/api/sapto/tables/tempat-kerja/summary` | Tabel 8.e.1 — Tempat Kerja Lulusan |
+| `/api/sapto/tables/referensi-kepuasan-pengguna/summary` | Tabel Referensi 8.e.2 |
 | `/sapto/mahasiswa-asing` | Tabel 2.b (jalur web, tanpa prefix `api`) |
 | `/sapto/mahasiswa-asing/detail` | Tabel 2.b (rincian) |
 
 Sidebar menampilkan seluruh 45 tabel BAN-PT; endpoint di atas adalah yang sudah
 terimplementasi. Sisanya masih placeholder.
+
+Tabel 8.d.1, 8.d.2, 8.e.1, dan Referensi 8.e.2 di atas cuma mengisi baris
+"Jumlah Lulusan" secara otomatis (dari `list_mahasiswa_lulus_do`); kolom yang
+butuh hasil survei tracer study alumni (waktu tunggu, kesesuaian bidang kerja,
+tingkat/ukuran tempat kerja, tanggapan kepuasan pengguna) selalu bernilai 0
+karena sumber datanya belum tersinkron ke sistem ini — respons API menandainya
+lewat `source.partial: true`.
 
 ## Testing
 
@@ -271,22 +267,22 @@ ditegakkan, dan seluruh `POST /login` gagal dengan 419.
 
 ## Catatan operasional
 
-**Nama folder project harus bukan `sapto`.** Compose menamai default network
-sebuah project `<project>_default`. Bila folder bernama `sapto`, network itu
-menjadi `sapto_default` dan bertabrakan dengan network `external` yang
-dideklarasikan, sehingga `docker compose up` gagal:
+**Server ini menjalankan belasan project Docker Compose sekaligus**, banyak
+`restart: always`. Port host yang bentrok baru ketahuan saat reboot: yang
+kalah balapan mati dengan exit 255 dan Docker tidak mencoba lagi — ini pernah
+menjatuhkan seluruh stack ini selama 25 jam (2026-07-26). Aturannya:
 
-```
-network sapto_default declared as external, but could not be found
-```
+- Jangan publish port host kecuali benar-benar diakses dari luar (`db` di
+  compose ini sengaja tidak publish port).
+- Sebelum menambah `ports:`, pastikan portnya bebas:
+  `ss -ltn | awk '{print $4}' | grep -oE '[0-9]+$' | sort -un`
+- Jangan pakai `container_name:` — mematikan namespacing compose dan bisa
+  bentrok dengan project lain yang punya nama service sama.
+- Port project ini: **8020** (app), **8086** (phpMyAdmin). Db tanpa port host.
 
-Di server tidak terjadi karena project bernama `sapto-prod`. Untuk pengembangan
-lokal, pakai nama folder lain (mis. `sapto-prod`), atau buat network stub:
-
-```bash
-docker network create --label com.docker.compose.project=sapto \
-  --label com.docker.compose.network=default sapto_default
-```
+`docker/watchdog.sh` (dipasang lewat cron tiap 5 menit) menyalakan ulang stack
+kalau `/up` mati atau ada service compose yang tidak `running`, dan mencatat
+ke `storage/logs/watchdog.log`.
 
 **Branch.** `main` adalah branch utama; kerja harian lewat `dev-prod`, `DEV`,
 atau branch pribadi (`dev-<nama>`), digabung ke `main` lewat pull request.
