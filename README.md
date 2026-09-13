@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="https://cdn.phototourl.com/free/2026-09-13-e68a5d0b-4f75-4fbb-bf02-7cc6526902f6.png" alt="SAPTO" width="120" />
+  <img src="https://cdn.phototourl.com/free/2026-09-13-e68a5d0b-4f75-4fbb-bf02-7cc6526902f6.png" alt="SAPTO" width="280" />
   <h1>SAPTO</h1>
   <p>Sistem Aplikasi Pelaporan Tridharma — Universitas Sriwijaya</p>
 
