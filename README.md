@@ -1,21 +1,63 @@
 <div align="center">
-  <img src="https://cdn.phototourl.com/free/2026-09-13-e68a5d0b-4f75-4fbb-bf02-7cc6526902f6.png" alt="SAPTO" width="600" />
-  <h1>SAPTO</h1>
-  <p>Sistem Aplikasi Pelaporan Tridharma — Universitas Sriwijaya</p>
+  <img src="https://cdn.phototourl.com/free/2026-09-13-e68a5d0b-4f75-4fbb-bf02-7cc6526902f6.png" alt="SAPTO" width="720" />
+
+  <br/>
+  <br/>
 
   <p>
-    <a href="https://sapto.unsri.ac.id"><img src="https://img.shields.io/badge/live-sapto.unsri.ac.id-0969da?style=flat-square" alt="Live" /></a>
+    <a href="https://sapto.unsri.ac.id"><img src="https://img.shields.io/badge/live-sapto.unsri.ac.id-0969da?style=flat-square" /></a>
     <img src="https://img.shields.io/badge/Laravel-13-FF2D20?style=flat-square&logo=laravel&logoColor=white" />
     <img src="https://img.shields.io/badge/PHP-8.5-777BB4?style=flat-square&logo=php&logoColor=white" />
     <img src="https://img.shields.io/badge/MySQL-8-4479A1?style=flat-square&logo=mysql&logoColor=white" />
     <img src="https://img.shields.io/badge/Tailwind_CSS-4-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white" />
     <img src="https://img.shields.io/badge/Docker-Compose-2496ED?style=flat-square&logo=docker&logoColor=white" />
   </p>
+
+  <br/>
+
+  <p>Built by</p>
+
+  <table>
+    <tr>
+      <td align="center">
+        <a href="https://github.com/XPPawto">
+          <img src="https://avatars.githubusercontent.com/XPPawto?v=4" width="72" style="border-radius:50%" />
+          <br/>
+          <sub><b>XPPawto</b></sub>
+        </a>
+      </td>
+      <td align="center">
+        <a href="https://github.com/HazI66">
+          <img src="https://avatars.githubusercontent.com/HazI66?v=4" width="72" style="border-radius:50%" />
+          <br/>
+          <sub><b>HazI66</b></sub>
+        </a>
+      </td>
+      <td align="center">
+        <a href="https://github.com/Anomabz">
+          <img src="https://avatars.githubusercontent.com/Anomabz?v=4" width="72" style="border-radius:50%" />
+          <br/>
+          <sub><b>Anomabz</b></sub>
+        </a>
+      </td>
+      <td align="center">
+        <a href="https://github.com/AryaKusuma222">
+          <img src="https://avatars.githubusercontent.com/AryaKusuma222?v=4" width="72" style="border-radius:50%" />
+          <br/>
+          <sub><b>AryaKusuma222</b></sub>
+        </a>
+      </td>
+    </tr>
+  </table>
 </div>
+
+<br/>
 
 ---
 
 SAPTO menyajikan tabel-tabel akreditasi BAN-PT (Tabel 1 s.d. 8.f) yang dibaca dari data Feeder/PDDikti yang sudah disinkronkan ke database. Aplikasi bersifat **read-only** — tidak ada modul input data. Seluruh angka berasal dari mirror Feeder dan API Pangkalan Data UNSRI.
+
+---
 
 ## Table of Contents
 
@@ -26,7 +68,6 @@ SAPTO menyajikan tabel-tabel akreditasi BAN-PT (Tabel 1 s.d. 8.f) yang dibaca da
 - [API Reference](#api-reference)
 - [Testing](#testing)
 - [Operations](#operations)
-- [Contributors](#contributors)
 
 ---
 
@@ -107,8 +148,6 @@ php artisan sapto:warm           # scope universitas  (~10 detik)
 php artisan sapto:warm --prodi   # ~97 scope prodi    (~7 menit)
 ```
 
-Proses ini berjalan otomatis agar pengunjung pertama setelah cache habis tidak menanggung query berat (mis. `dosen-pembimbing-ta` full scan ~400rb baris).
-
 ---
 
 ## Configuration
@@ -142,14 +181,14 @@ RECAPTCHA_SECRET_KEY=
 
 Kosongkan keduanya untuk mematikan captcha. Aktif hanya bila kedua kunci terisi — satu kunci saja dianggap mati. Kunci **wajib bertipe "Invisible reCAPTCHA badge"** (bukan tipe *"I'm not a robot" Checkbox*).
 
-Untuk pengujian lokal (kunci terikat hostname, ditolak jika dibuka via `localhost` atau IP):
+Untuk pengujian lokal:
 
 | | Kunci uji resmi Google |
 |---|---|
 | Site Key | `6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI` |
 | Secret Key | `6LeIxAcTAAAAAGG-vFI1TnRWxMZNFuojJ4WifJWe` |
 
-Captcha ini bukan pengganti password — password tetap diketik di halaman Keycloak. Fungsinya menahan bot yang membanjiri `POST /auth/login`. Google yang tidak bisa dihubungi dari server dianggap lolos (dicatat sebagai warning) agar satu gangguan tidak mengunci semua pengguna keluar.
+Google yang tidak bisa dihubungi dari server dianggap lolos (dicatat sebagai warning) agar satu gangguan tidak mengunci semua pengguna keluar.
 
 ### API Pangkalan Data
 
@@ -233,12 +272,14 @@ Semua route dikunci `is_admin`. Setiap pemberian, pencabutan, dan penyamaran dic
 
 ## API Reference
 
-Seluruh endpoint bersifat `GET`, membutuhkan sesi login (cookie), dan menerima parameter `ts` (tahun), `fakultas_id` (admin/rektor), dan `program_studi_id` (admin/rektor/dekan).
+Seluruh endpoint bersifat `GET`, membutuhkan sesi login (cookie), dan mengembalikan **401** tanpa sesi.
 
 ```bash
 # Uji via curl setelah login di browser (salin cookie dari devtools)
 curl -b "sapto-session=..." "http://localhost:8020/api/sapto/tables/ipk-lulusan/summary?ts=2026"
 ```
+
+**Parameter umum:** `ts` (tahun), `fakultas_id` (admin/rektor), `program_studi_id` (admin/rektor/dekan).
 
 ### Tabel 1 — Kerjasama Tridharma
 
@@ -327,8 +368,6 @@ Server ini menjalankan belasan project Docker Compose sekaligus. Port yang bentr
 ss -ltn | awk '{print $4}' | grep -oE '[0-9]+$' | sort -un
 ```
 
-Port yang digunakan project ini:
-
 | Service | Port |
 |---|---|
 | App | `8020` |
@@ -372,37 +411,6 @@ Semua perubahan digabung ke `main` lewat pull request.
 
 ---
 
-## Contributors
-
-<table>
-  <tr>
-    <td align="center">
-      <a href="https://github.com/XPPawto">
-        <img src="https://github.com/XPPawto.png" width="64" height="64" style="border-radius:50%" /><br />
-        <sub>XPPawto</sub>
-      </a>
-    </td>
-    <td align="center">
-      <a href="https://github.com/HazI66">
-        <img src="https://github.com/HazI66.png" width="64" height="64" style="border-radius:50%" /><br />
-        <sub>HazI66</sub>
-      </a>
-    </td>
-    <td align="center">
-      <a href="https://github.com/Anomabz">
-        <img src="https://github.com/Anomabz.png" width="64" height="64" style="border-radius:50%" /><br />
-        <sub>Anomabz</sub>
-      </a>
-    </td>
-    <td align="center">
-      <a href="https://github.com/AryaKusuma222">
-        <img src="https://github.com/AryaKusuma222.png" width="64" height="64" style="border-radius:50%" /><br />
-        <sub>AryaKusuma222</sub>
-      </a>
-    </td>
-  </tr>
-</table>
-
----
-
-<sub>Universitas Sriwijaya — <a href="https://sapto.unsri.ac.id">sapto.unsri.ac.id</a></sub>
+<div align="center">
+  <sub>Universitas Sriwijaya — <a href="https://sapto.unsri.ac.id">sapto.unsri.ac.id</a></sub>
+</div>
