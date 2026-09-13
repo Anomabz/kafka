@@ -1,7 +1,7 @@
 <div align="center">
   <img src="https://cdn.phototourl.com/free/2026-09-13-e68a5d0b-4f75-4fbb-bf02-7cc6526902f6.png" alt="SAPTO" width="280" />
   <h1>SAPTO</h1>
-  <p>Sistem Aplikasi Pelaporan Tridharma — Universitas Sriwijaya</p>
+  <p>Sistem Akreditasi Perguruan Tinggi Online — Universitas Sriwijaya</p>
 
   <p>
     <a href="https://sapto.unsri.ac.id"><img src="https://img.shields.io/badge/live-sapto.unsri.ac.id-0969da?style=flat-square" alt="Live" /></a>
