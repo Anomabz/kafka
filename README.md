@@ -11,6 +11,7 @@
     <img src="https://img.shields.io/badge/MySQL-8-4479A1?style=flat-square&logo=mysql&logoColor=white" />
     <img src="https://img.shields.io/badge/Tailwind_CSS-4-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white" />
     <img src="https://img.shields.io/badge/Docker-Compose-2496ED?style=flat-square&logo=docker&logoColor=white" />
+    <a href="https://portal-sso.unsri.ac.id"><img src="https://img.shields.io/badge/SSO-Keycloak_UNSRI-4C90C0?style=flat-square&logo=keycloak&logoColor=white" /></a>
   </p>
 
   <br/>
