@@ -1,169 +1,127 @@
 <div align="center">
+  <img src="https://cdn.phototourl.com/free/2026-09-13-e68a5d0b-4f75-4fbb-bf02-7cc6526902f6.png" alt="SAPTO" width="120" />
+  <h1>SAPTO</h1>
+  <p>Sistem Aplikasi Pelaporan Tridharma — Universitas Sriwijaya</p>
 
-<img src="https://cdn.phototourl.com/free/2026-09-13-e68a5d0b-4f75-4fbb-bf02-7cc6526902f6.png" alt="SAPTO Logo" width="180"/>
-
-# SAPTO
-
-**Sistem Aplikasi Pelaporan Tridharma**
-Universitas Sriwijaya
-
-[![Laravel](https://img.shields.io/badge/Laravel-13-FF2D20?style=for-the-badge&logo=laravel&logoColor=white)](https://laravel.com)
-[![PHP](https://img.shields.io/badge/PHP-8.5-777BB4?style=for-the-badge&logo=php&logoColor=white)](https://php.net)
-[![MySQL](https://img.shields.io/badge/MySQL-8-4479A1?style=for-the-badge&logo=mysql&logoColor=white)](https://mysql.com)
-[![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-4-06B6D4?style=for-the-badge&logo=tailwindcss&logoColor=white)](https://tailwindcss.com)
-[![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?style=for-the-badge&logo=docker&logoColor=white)](https://docker.com)
-[![Keycloak](https://img.shields.io/badge/SSO-Keycloak-4C90C0?style=for-the-badge&logo=keycloak&logoColor=white)](https://keycloak.org)
-
-[![Status](https://img.shields.io/badge/Status-Production-brightgreen?style=flat-square)](https://sapto.unsri.ac.id)
-[![Read Only](https://img.shields.io/badge/Mode-Read--Only-blue?style=flat-square)](#)
-[![BAN-PT](https://img.shields.io/badge/Akreditasi-BAN--PT-orange?style=flat-square)](#)
-[![Website](https://img.shields.io/badge/🌐_Live_App-sapto.unsri.ac.id-success?style=flat-square)](https://sapto.unsri.ac.id)
-
----
-
-*Menyajikan tabel-tabel akreditasi BAN-PT (Tabel 1 s.d. 8.f), dibaca langsung dari data Feeder/PDDikti yang sudah disinkronkan ke database.*
-
+  <p>
+    <a href="https://sapto.unsri.ac.id"><img src="https://img.shields.io/badge/live-sapto.unsri.ac.id-0969da?style=flat-square" alt="Live" /></a>
+    <img src="https://img.shields.io/badge/Laravel-13-FF2D20?style=flat-square&logo=laravel&logoColor=white" />
+    <img src="https://img.shields.io/badge/PHP-8.5-777BB4?style=flat-square&logo=php&logoColor=white" />
+    <img src="https://img.shields.io/badge/MySQL-8-4479A1?style=flat-square&logo=mysql&logoColor=white" />
+    <img src="https://img.shields.io/badge/Tailwind_CSS-4-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white" />
+    <img src="https://img.shields.io/badge/Docker-Compose-2496ED?style=flat-square&logo=docker&logoColor=white" />
+  </p>
 </div>
 
 ---
 
-## 📋 Daftar Isi
+SAPTO menyajikan tabel-tabel akreditasi BAN-PT (Tabel 1 s.d. 8.f) yang dibaca dari data Feeder/PDDikti yang sudah disinkronkan ke database. Aplikasi bersifat **read-only** — tidak ada modul input data. Seluruh angka berasal dari mirror Feeder dan API Pangkalan Data UNSRI.
 
-- [✨ Fitur](#-fitur)
-- [🏗️ Arsitektur dan Sumber Data](#️-arsitektur-dan-sumber-data)
-- [🚀 Menjalankan Aplikasi](#-menjalankan-aplikasi)
-- [⚙️ Konfigurasi](#️-konfigurasi)
-- [🔐 Autentikasi dan Hak Akses](#-autentikasi-dan-hak-akses)
-- [📡 API](#-api)
-- [🧪 Testing](#-testing)
-- [🛠️ Catatan Operasional](#️-catatan-operasional)
-- [👥 Tim Pengembang](#-tim-pengembang)
+## Table of Contents
 
----
-
-## ✨ Fitur
-
-> **SAPTO bersifat read-only** — tidak ada modul input data. Seluruh angka berasal dari mirror Feeder dan API Pangkalan Data UNSRI.
-
-```
-📊  45 Tabel BAN-PT (Tabel 1 s.d. 8.f)
-🔄  Sinkronisasi otomatis dari Feeder/PDDikti
-🔒  Single Sign-On via Keycloak UNSRI
-👥  Role-based access (Admin / Rektor / Dekan / Korprodi)
-⚡  Cache warming otomatis saat container start
-🤖  reCAPTCHA v2 Invisible (opsional)
-```
+- [Architecture](#architecture)
+- [Getting Started](#getting-started)
+- [Configuration](#configuration)
+- [Authentication & Access Control](#authentication--access-control)
+- [API Reference](#api-reference)
+- [Testing](#testing)
+- [Operations](#operations)
+- [Contributors](#contributors)
 
 ---
 
-## 🏗️ Arsitektur dan Sumber Data
+## Architecture
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                         SAPTO Stack                             │
-│                                                                 │
-│   ┌──────────────┐    ┌──────────────┐    ┌──────────────────┐  │
-│   │  Laravel 13  │◄──►│   MySQL 8    │◄───│  Feeder/PDDikti  │  │
-│   │  PHP 8.5     │    │  (mirror)    │    │  (data source)   │  │
-│   │  Blade       │    └──────────────┘    └──────────────────┘  │
-│   └──────┬───────┘                                              │
-│          │              ┌──────────────┐                        │
-│   ┌──────▼───────┐      │   Keycloak   │                        │
-│   │  Vite +      │      │  SSO UNSRI   │                        │
-│   │  Tailwind 4  │      │  (autentik.) │                        │
-│   └──────────────┘      └──────────────┘                        │
-└─────────────────────────────────────────────────────────────────┘
-```
+| Component | Detail |
+|---|---|
+| Laravel 13 (PHP 8.5) | Backend dan render Blade |
+| Vite + Tailwind 4 | Aset frontend |
+| MySQL 8 | Mirror data Feeder |
+| Keycloak | SSO UNSRI — `portal-sso.unsri.ac.id` |
 
-| Komponen | Versi | Keterangan |
-|---|---|---|
-| 🐘 Laravel | 13 (PHP 8.5) | Backend dan render Blade |
-| ⚡ Vite + Tailwind | 4 | Aset frontend |
-| 🐬 MySQL | 8 | Mirror data Feeder |
-| 🔑 Keycloak | — | SSO UNSRI (`portal-sso.unsri.ac.id`) |
+Data referensi (program studi, fakultas, dosen, mahasiswa) dibaca dari **database mirror Feeder**, bukan dari API secara langsung. API Pangkalan Data (`PangkalanDataApiClient`) dipakai untuk data yang belum tersedia di mirror.
 
-> **⚠️ Penting:** Tanpa data hasil sync Feeder di tabel-tabel mirror, tabel-tabel BAN-PT akan tampil kosong atau 0 — meski migrasi sudah jalan dan aplikasi berjalan normal. Migrasi hanya membuat skema; isinya terisi lewat proses sync terpisah.
+> **Perhatian:** Tanpa data hasil sync Feeder di tabel-tabel mirror (`list_mahasiswa_lulus_do`, `program_studi`, `list_dosen`, dst.), tabel-tabel BAN-PT akan tampil kosong atau `0` — meski migrasi sudah jalan. Migrasi hanya membuat skema; isinya terisi lewat proses sync terpisah.
 
-### Proses Sinkronisasi Data
-
-| Metode | Fungsi |
+| Metode sync | Fungsi |
 |---|---|
 | `sync.py` | Memindahkan `database/database.sqlite` ke MySQL |
 | `php artisan sync:mahasiswa` | Sinkron tabel `list_mahasiswa` saja |
 
 ---
 
-## 🚀 Menjalankan Aplikasi
+## Getting Started
 
-### Dengan Docker (Direkomendasikan)
+### Prerequisites
+
+- Docker & Docker Compose
+- Node.js (untuk build aset frontend)
+
+> Menjalankan di luar Docker tidak disarankan. `composer.json` menyatakan `"php": "^8.3"` namun image Docker memakai PHP 8.5 — jalankan di versi lain berisiko perilaku berbeda dari yang dipakai di server.
+
+### Running the App
 
 ```bash
 docker compose up -d --build
 ```
 
-| Layanan | URL |
+| Service | URL |
 |---|---|
-| 🌐 Aplikasi | `http://localhost:8020` |
-| 🗄️ phpMyAdmin | `http://localhost:8086` |
+| Aplikasi | http://localhost:8020 |
+| phpMyAdmin | http://localhost:8086 |
 
-> **Kredensial phpMyAdmin:** server `db`, user `root`, password `rootpassword`
+Database MySQL tidak publish port ke host. Untuk akses langsung:
 
-> ⚠️ Database MySQL **tidak** publish port ke host. Untuk akses langsung gunakan phpMyAdmin atau:
-> ```bash
-> docker compose exec db mysql -uroot -prootpassword sapto_db
-> ```
+```bash
+docker compose exec db mysql -uroot -prootpassword sapto_db
+```
 
-### Menjalankan Migrasi
+### Migrations
 
-Migrasi tidak berjalan otomatis. Jalankan manual:
+Migrasi tidak berjalan otomatis jika `.env` disalin dari `.env.example` (nilai `RUN_MIGRATIONS=false` mengalahkan default compose). Jalankan manual:
 
 ```bash
 docker compose exec app php artisan migrate --seed --force
 ```
 
-> **Catatan:** Perubahan yang membutuhkan tabel baru harus **dimigrasikan dulu, baru kodenya** — karena kode ter-mount langsung ke container.
+`KorprodiSeeder` mengisi tabel `penugasan` dari `database/data/korprodi.csv` (98 baris) — hanya bila `penugasan` belum berisi korprodi, sehingga seeding ulang tidak menghidupkan kembali akses yang sudah dicabut.
 
-### Membangun Aset Frontend
+> Perubahan yang membutuhkan tabel baru harus **dimigrasikan dulu, baru kodenya** — migrasi dibuat aditif agar kode lama tetap berjalan selama jeda tersebut.
 
-Aset frontend perlu dibangun sekali. Tanpa ini, halaman depan akan error `Vite manifest not found`:
+### Frontend Assets
 
 ```bash
 npm install
-npm run build     # production build
-# atau
-npm run dev       # development dengan HMR
+npm run build   # production
+npm run dev     # development dengan HMR
 ```
+
+Tanpa build awal, halaman depan akan error `Vite manifest not found`.
 
 ### Cache Warming
 
-Entrypoint secara otomatis memanaskan cache tabel di latar belakang setiap kali container start:
+Setiap kali container start, entrypoint memanaskan cache tabel di latar belakang dalam dua tahap:
 
 ```
-Tahap 1: Scope universitas  (~10 detik)
-Tahap 2: ~97 scope prodi    (~7 menit)
+php artisan sapto:warm           # scope universitas  (~10 detik)
+php artisan sapto:warm --prodi   # ~97 scope prodi    (~7 menit)
 ```
 
-```bash
-# Jalankan manual jika diperlukan
-php artisan sapto:warm
-php artisan sapto:warm --prodi
-```
+Proses ini berjalan otomatis agar pengunjung pertama setelah cache habis tidak menanggung query berat (mis. `dosen-pembimbing-ta` full scan ~400rb baris).
 
 ---
 
-## ⚙️ Konfigurasi
-
-Salin `.env.example` menjadi `.env`, lalu isi bagian berikut:
+## Configuration
 
 ```bash
 cp .env.example .env
 ```
 
-### 🗄️ Database
+### Database
 
-> `docker-compose.yml` sudah menyuntikkan `DB_*` sebagai environment variable container, sehingga menimpa nilai di `.env`.
+`docker-compose.yml` menyuntikkan `DB_*` sebagai environment variable container sehingga menimpa nilai di `.env`. Pastikan `.env` tidak menyatakan koneksi yang berbeda dari `docker-compose.yml` — perbedaan itu membuat perintah `artisan` dan permintaan web memakai database yang berlainan.
 
-### 🔑 SSO (Keycloak)
+### SSO (Keycloak)
 
 ```dotenv
 SSO_BASE_URL=https://portal-sso.unsri.ac.id
@@ -173,23 +131,27 @@ SSO_CLIENT_SECRET=rahasia_client
 SSO_REDIRECT_URI=http://localhost:8020/auth/callback
 ```
 
-> **Catatan:** `SSO_REDIRECT_URI` harus sama persis dengan redirect URI yang terdaftar di Keycloak. Direct Access Grants boleh dimatikan — SAPTO tidak punya form kredensial sendiri.
+`SSO_REDIRECT_URI` harus sama persis dengan redirect URI yang terdaftar di Keycloak. Login menggunakan authorization code flow — SAPTO tidak punya form kredensial sendiri. Direct Access Grants boleh dimatikan di client.
 
-### 🤖 Captcha (Google reCAPTCHA v2 Invisible)
+### Captcha (Google reCAPTCHA v2 Invisible)
 
 ```dotenv
 RECAPTCHA_SITE_KEY=
 RECAPTCHA_SECRET_KEY=
 ```
 
-> Kosongkan **keduanya** untuk mematikan captcha. Aktif hanya bila kedua kunci terisi.
-> Kunci **wajib bertipe "Invisible reCAPTCHA badge"**.
->
-> Untuk uji lokal, gunakan kunci uji resmi Google:
-> - Site Key: `6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI`
-> - Secret Key: `6LeIxAcTAAAAAGG-vFI1TnRWxMZNFuojJ4WifJWe`
+Kosongkan keduanya untuk mematikan captcha. Aktif hanya bila kedua kunci terisi — satu kunci saja dianggap mati. Kunci **wajib bertipe "Invisible reCAPTCHA badge"** (bukan tipe *"I'm not a robot" Checkbox*).
 
-### 📡 API Pangkalan Data
+Untuk pengujian lokal (kunci terikat hostname, ditolak jika dibuka via `localhost` atau IP):
+
+| | Kunci uji resmi Google |
+|---|---|
+| Site Key | `6LeIxAcTAAAAAJcZVRqyHh71UMIEGNQ_MXjiZKhI` |
+| Secret Key | `6LeIxAcTAAAAAGG-vFI1TnRWxMZNFuojJ4WifJWe` |
+
+Captcha ini bukan pengganti password — password tetap diketik di halaman Keycloak. Fungsinya menahan bot yang membanjiri `POST /auth/login`. Google yang tidak bisa dihubungi dari server dianggap lolos (dicatat sebagai warning) agar satu gangguan tidak mengunci semua pengguna keluar.
+
+### API Pangkalan Data
 
 ```dotenv
 PANGKALAN_DATA_BASE_URL=https://pangkalan-data.unsri.ac.id
@@ -197,9 +159,7 @@ PANGKALAN_DATA_EMAIL=email_api
 PANGKALAN_DATA_PASSWORD="password_api"
 PANGKALAN_DATA_TIMEOUT=30
 PANGKALAN_DATA_CACHE_TTL=3600
-```
 
-```dotenv
 SAPTO_PERGURUAN_TINGGI_KEYWORD="Universitas Sriwijaya"
 SAPTO_API_PRODI_MAX_PAGES=100
 SAPTO_API_DATA_MAX_PAGES=10
@@ -207,54 +167,47 @@ SAPTO_API_ACTIVITY_LOOKUP_LIMIT=600
 SAPTO_API_ACTIVITY_POOL_SIZE=20
 ```
 
-> Naikkan `SAPTO_API_DATA_MAX_PAGES` dan `SAPTO_API_ACTIVITY_LOOKUP_LIMIT` bila ingin cakupan lebih luas.
+Naikkan `SAPTO_API_DATA_MAX_PAGES` dan `SAPTO_API_ACTIVITY_LOOKUP_LIMIT` untuk cakupan lebih luas. Respons menyertakan `source.partial` untuk menandai data yang masih terkena batas lookup.
 
 ---
 
-## 🔐 Autentikasi dan Hak Akses
+## Authentication & Access Control
 
-### Alur Login
+Seluruh halaman dan endpoint API berada di balik middleware `sso.auth`. Tanpa sesi yang sah, halaman depan menampilkan welcome page di URL yang sama, halaman lain dialihkan ke `/`, dan permintaan API dibalas **401**.
 
-```
-Tombol "Masuk"
-     │
-     ▼
- /auth/login ──────► Halaman Login Keycloak (password diketik di sini)
-                              │
-                              ▼
-                      /auth/callback
-                              │
-                    ┌─────────┴──────────┐
-                    │                    │
-               Terdaftar?           Tidak terdaftar
-                    │                    │
-                    ▼                    ▼
-               Masuk ✅         Modal "Akses ditolak" ❌
-```
+### Login Flow
 
-> Sesi SSO dipakai bersama aplikasi kampus lain — yang sudah login di aplikasi lain **langsung masuk** tanpa mengetik ulang.
+1. Tombol **Masuk** di welcome page → `/auth/login` → halaman login resmi Keycloak.
+2. Keycloak kembali ke `/auth/callback`. Akun valid di SSO tapi tidak terdaftar di SAPTO ditolak dengan modal "Akses ditolak".
+3. Sesi SSO dipakai bersama aplikasi kampus lain — yang sudah login di aplikasi lain langsung masuk tanpa mengetik ulang.
 
-### Peran dan Cakupan Data
+**Single logout.** `EnsureSsoAuthenticated` memvalidasi ulang sesi ke Keycloak via refresh token, paling sering sekali per 60 detik. Begitu sesi SSO berakhir dari aplikasi manapun, SAPTO ikut keluar dalam ≤60 detik.
 
-| Peran | Sumber | Cakupan |
-|---|---|---|
-| 👑 **Admin** | `users.is_admin = true` | Semua data + halaman admin |
-| 🏛️ **Rektor** | `penugasan`, peran `rektor` | Semua fakultas dan prodi |
-| 🎓 **Dekan** | `penugasan`, peran `dekan` | Dikunci ke fakultasnya |
-| 📚 **Korprodi** | `penugasan`, peran `korprodi` | Hanya prodinya |
+### Roles
 
-> **Catatan:** Orang yang punya beberapa peran mendapat **peran terluas**. Hak akses dihitung ulang tiap request — **mencabut penugasan berlaku seketika**.
+Cakupan selalu diturunkan dari identitas sesi di server (`App\Support\SaptoUserContext`), tidak pernah dipercaya dari klien.
 
-### Kemungkinan Error 403
+| Peran | Cakupan |
+|---|---|
+| Admin (`users.is_admin = true`) | Semua data + halaman admin |
+| Rektor (`penugasan`, peran `rektor`) | Semua fakultas dan prodi |
+| Dekan (`penugasan`, peran `dekan`) | Dikunci ke fakultasnya; boleh memilih prodi di dalamnya |
+| Korprodi (`penugasan`, peran `korprodi`) | Hanya prodinya |
+
+Orang yang punya beberapa peran mendapat peran terluas. Hak akses dihitung ulang tiap request — **mencabut penugasan berlaku seketika**. Status admin disimpan di sesi saat login; pencabutan admin baru berlaku di login berikutnya.
+
+### 403 Responses
 
 | Pesan | Sebab |
 |---|---|
 | `Akun ini belum terdaftar di SAPTO...` | Bukan admin dan tidak ada di `penugasan` |
-| `Program studi akun ini tidak ditemukan...` | Kode prodi tidak ada di mirror Feeder (database belum sync) |
-| `Fakultas akun ini tidak ditemukan...` | `fakultas_id` dekan tidak ada di data referensi |
+| `Program studi akun ini tidak ditemukan pada data referensi SAPTO.` | Kode prodi tidak ada di mirror Feeder — biasanya database belum disinkron |
+| `Fakultas akun ini tidak ditemukan pada data referensi SAPTO.` | `fakultas_id` dekan tidak ada di data referensi |
 | `Program studi ini berada di luar fakultas akun Anda.` | Dekan meminta prodi fakultas lain |
 
-### Menambah Akun Admin
+### Adding an Admin
+
+Admin adalah akun SSO biasa yang ditandai `is_admin = true` di tabel `users`. Tidak ada login lokal — kolom `password` tidak dipakai. Admin tidak bisa dikelola dari UI.
 
 ```bash
 docker compose exec app php artisan tinker --execute="App\Models\User::updateOrCreate(
@@ -263,42 +216,78 @@ docker compose exec app php artisan tinker --execute="App\Models\User::updateOrC
      'password' => bcrypt(Illuminate\Support\Str::random(64))]);"
 ```
 
-### Halaman Admin
+### Admin Routes
 
 | Route | Keterangan |
 |---|---|
 | `GET /admin/peran` | Kelola peran: daftar, filter, cari, tambah akses |
 | `POST /admin/peran` | Tambah penugasan |
 | `DELETE /admin/peran/{id}` | Cabut penugasan |
-| `GET /admin/login-as` | Login sebagai pengguna lain |
+| `GET /admin/login-as` | Pilih pengguna untuk disasar |
 | `POST /admin/login-as` | Mulai menyamar |
 | `POST /admin/stop-impersonating` | Kembali ke akun admin |
 
+Semua route dikunci `is_admin`. Setiap pemberian, pencabutan, dan penyamaran dicatat ke `storage/logs/laravel.log`.
+
 ---
 
-## 📡 API
+## API Reference
 
-> Seluruh endpoint bersifat `GET`, membutuhkan **sesi login** (cookie), dan mengembalikan **401** tanpa sesi.
-
-### Cara Uji dengan curl
+Seluruh endpoint bersifat `GET`, membutuhkan sesi login (cookie), dan menerima parameter `ts` (tahun), `fakultas_id` (admin/rektor), dan `program_studi_id` (admin/rektor/dekan).
 
 ```bash
-# Login lewat browser, salin cookie sapto-session dari devtools
+# Uji via curl setelah login di browser (salin cookie dari devtools)
 curl -b "sapto-session=..." "http://localhost:8020/api/sapto/tables/ipk-lulusan/summary?ts=2026"
 ```
 
-### Parameter Umum
+### Tabel 1 — Kerjasama Tridharma
 
-| Parameter | Keterangan |
+| Endpoint | Tabel |
 |---|---|
-| `ts` | Tahun data |
-| `fakultas_id` | Filter fakultas (admin/rektor) |
-| `program_studi_id` | Filter program studi (admin/rektor/dekan) |
+| `/api/sapto/tables/kerjasama-pendidikan/summary` | 1 — Pendidikan |
+| `/api/sapto/tables/kerjasama-penelitian/summary` | 1 — Penelitian |
+| `/api/sapto/tables/kerjasama-pkm/summary` | 1 — PkM |
 
-### Daftar Endpoint
+### Tabel 2 — Mahasiswa Asing
 
-<details>
-<summary><strong>📊 Dashboard & Referensi</strong></summary>
+| Endpoint | Tabel |
+|---|---|
+| `/sapto/mahasiswa-asing` | 2.b |
+| `/sapto/mahasiswa-asing/detail` | 2.b (rincian) |
+
+### Tabel 3 — Dosen
+
+| Endpoint | Tabel |
+|---|---|
+| `/api/sapto/tables/dosen-tetap-pt/summary` | 3.a.1 |
+| `/api/sapto/tables/dosen-pembimbing-ta/summary` | 3.a.2 |
+| `/api/sapto/tables/dosen-pembimbing-ta/detail` | 3.a.2 (rincian) |
+| `/api/sapto/tables/dosen-tidak-tetap/summary` | 3.a.4 |
+| `/api/sapto/tables/penelitian-dtps/summary` | 3.b.2 |
+| `/api/sapto/tables/pkm-dtps/summary` | 3.b.3 |
+| `/api/sapto/tables/publikasi-ilmiah-dtps/summary` | 3.b.4 — Publikasi Ilmiah |
+| `/api/sapto/tables/pagelaran-dtps/summary` | 3.b.4 — Pagelaran/Pameran/Presentasi |
+| `/api/sapto/tables/hki-paten-dtps/summary` | 3.b.7 — HKI (Paten) |
+| `/api/sapto/tables/hki-hak-cipta-dtps/summary` | 3.b.7 — HKI (Hak Cipta) |
+| `/api/sapto/tables/teknologi-dtps/summary` | 3.b.7 — Teknologi Tepat Guna |
+| `/api/sapto/tables/buku-dtps/summary` | 3.b.7 — Buku ber-ISBN |
+
+### Tabel 8 — Lulusan
+
+| Endpoint | Tabel |
+|---|---|
+| `/api/sapto/tables/ipk-lulusan/summary` | 8.a |
+| `/api/sapto/tables/prestasi-akademik/summary` | 8.b.1 |
+| `/api/sapto/tables/prestasi-non-akademik/summary` | 8.b.2 |
+| `/api/sapto/tables/masa-studi/summary` | 8.c |
+| `/api/sapto/tables/waktu-tunggu/summary` | 8.d.1 |
+| `/api/sapto/tables/kesesuaian-bidang-kerja/summary` | 8.d.2 |
+| `/api/sapto/tables/tempat-kerja/summary` | 8.e.1 |
+| `/api/sapto/tables/referensi-kepuasan-pengguna/summary` | Referensi 8.e.2 |
+
+> Tabel 8.d.1, 8.d.2, 8.e.1, dan Referensi 8.e.2 hanya mengisi baris "Jumlah Lulusan" secara otomatis. Kolom yang membutuhkan hasil survei tracer study alumni selalu bernilai `0` — sumber datanya belum tersinkron. Respons menandainya dengan `source.partial: true`.
+
+### Referensi
 
 | Endpoint | Keterangan |
 |---|---|
@@ -306,196 +295,114 @@ curl -b "sapto-session=..." "http://localhost:8020/api/sapto/tables/ipk-lulusan/
 | `/api/sapto/program-studi` | Daftar program studi |
 | `/api/sapto/fakultas` | Daftar fakultas |
 
-</details>
-
-<details>
-<summary><strong>🤝 Tabel 1 — Kerjasama Tridharma</strong></summary>
-
-| Endpoint | Keterangan |
-|---|---|
-| `/api/sapto/tables/kerjasama-pendidikan/summary` | Tabel 1 — Pendidikan |
-| `/api/sapto/tables/kerjasama-penelitian/summary` | Tabel 1 — Penelitian |
-| `/api/sapto/tables/kerjasama-pkm/summary` | Tabel 1 — PkM |
-
-</details>
-
-<details>
-<summary><strong>🧑‍🏫 Tabel 2 — Mahasiswa Asing</strong></summary>
-
-| Endpoint | Keterangan |
-|---|---|
-| `/sapto/mahasiswa-asing` | Tabel 2.b (jalur web) |
-| `/sapto/mahasiswa-asing/detail` | Tabel 2.b (rincian) |
-
-</details>
-
-<details>
-<summary><strong>👨‍🎓 Tabel 3 — Dosen</strong></summary>
-
-| Endpoint | Keterangan |
-|---|---|
-| `/api/sapto/tables/dosen-tetap-pt/summary` | Tabel 3.a.1 — Dosen Tetap PT |
-| `/api/sapto/tables/dosen-pembimbing-ta/summary` | Tabel 3.a.2 — Dosen Pembimbing TA |
-| `/api/sapto/tables/dosen-pembimbing-ta/detail` | Tabel 3.a.2 (rincian) |
-| `/api/sapto/tables/dosen-tidak-tetap/summary` | Tabel 3.a.4 — Dosen Tidak Tetap |
-| `/api/sapto/tables/penelitian-dtps/summary` | Tabel 3.b.2 — Penelitian DTPS |
-| `/api/sapto/tables/pkm-dtps/summary` | Tabel 3.b.3 — PkM DTPS |
-| `/api/sapto/tables/publikasi-ilmiah-dtps/summary` | Tabel 3.b.4 — Publikasi Ilmiah DTPS |
-| `/api/sapto/tables/pagelaran-dtps/summary` | Tabel 3.b.4 — Pagelaran/Pameran/Presentasi DTPS |
-| `/api/sapto/tables/hki-paten-dtps/summary` | Tabel 3.b.7 — HKI (Paten) |
-| `/api/sapto/tables/hki-hak-cipta-dtps/summary` | Tabel 3.b.7 — HKI (Hak Cipta) |
-| `/api/sapto/tables/teknologi-dtps/summary` | Tabel 3.b.7 — Teknologi Tepat Guna |
-| `/api/sapto/tables/buku-dtps/summary` | Tabel 3.b.7 — Buku ber-ISBN |
-
-</details>
-
-<details>
-<summary><strong>🎓 Tabel 8 — Lulusan & Alumni</strong></summary>
-
-| Endpoint | Keterangan |
-|---|---|
-| `/api/sapto/tables/ipk-lulusan/summary` | Tabel 8.a — IPK Lulusan |
-| `/api/sapto/tables/prestasi-akademik/summary` | Tabel 8.b.1 — Prestasi Akademik |
-| `/api/sapto/tables/prestasi-non-akademik/summary` | Tabel 8.b.2 — Prestasi Non-Akademik |
-| `/api/sapto/tables/masa-studi/summary` | Tabel 8.c — Masa Studi |
-| `/api/sapto/tables/waktu-tunggu/summary` | Tabel 8.d.1 — Waktu Tunggu Lulusan |
-| `/api/sapto/tables/kesesuaian-bidang-kerja/summary` | Tabel 8.d.2 — Kesesuaian Bidang Kerja |
-| `/api/sapto/tables/tempat-kerja/summary` | Tabel 8.e.1 — Tempat Kerja Lulusan |
-| `/api/sapto/tables/referensi-kepuasan-pengguna/summary` | Tabel Referensi 8.e.2 |
-
-> **⚠️ Catatan Tabel 8.d–8.e:** Kolom yang butuh hasil survei tracer study alumni selalu bernilai 0 karena sumber datanya belum tersinkron. Respons API menandainya lewat `source.partial: true`.
-
-</details>
+Sidebar menampilkan seluruh 45 tabel BAN-PT; endpoint di atas adalah yang sudah terimplementasi. Sisanya masih placeholder.
 
 ---
 
-## 🧪 Testing
+## Testing
 
 ```bash
 docker compose exec app php artisan test
 ```
 
-Test suite berjalan di atas **SQLite in-memory** dan tidak pernah menyentuh database MySQL.
+Test suite berjalan di atas SQLite in-memory dan tidak pernah menyentuh database MySQL. Isolasi ini dijaga di dua tempat:
 
-### Proteksi Isolasi Database
+- **`tests/TestCase.php`** — memaksa koneksi sqlite `:memory:` di dalam kode, karena `docker-compose.yml` menyuntikkan `DB_CONNECTION=mysql` sebagai environment variable OS yang mengalahkan `<env>` di `phpunit.xml`.
+- **`tests/Feature/DatabaseIsolationGuardTest.php`** — menegaskan koneksi aktif benar-benar sqlite, bukan mysql.
 
-> **⚠️ Jangan hapus guard berikut ini!**
+> **Jangan hapus kedua guard ini.** Guard ada setelah insiden 2026-07-02, ketika `RefreshDatabase` sempat menjalankan `migrate:fresh` pada database live.
 
-| File | Fungsi |
-|---|---|
-| `tests/TestCase.php` | Memaksa koneksi sqlite `:memory:` di dalam kode |
-| `tests/Feature/DatabaseIsolationGuardTest.php` | Menegaskan koneksi aktif benar-benar sqlite |
-
-Guard ini ada setelah **insiden 2026-07-02**, ketika `RefreshDatabase` sempat menjalankan `migrate:fresh` pada database live.
+Perlu diketahui: `<env>` di `phpunit.xml` hanya menulis `$_ENV`/`putenv()`, sedangkan Laravel membaca `$_SERVER` lebih dulu. Karena itu `APP_ENV` memakai `<server>` — tanpa itu, CSRF tetap ditegakkan dan seluruh request `POST` di test gagal dengan 419.
 
 ---
 
-## 🛠️ Catatan Operasional
+## Operations
 
-### ⚠️ Manajemen Port
+### Port Management
 
-Server menjalankan belasan project Docker Compose sekaligus. Port yang bentrok baru ketahuan saat reboot — yang kalah balapan mati dengan exit 255.
+Server ini menjalankan belasan project Docker Compose sekaligus. Port yang bentrok baru ketahuan saat reboot — yang kalah balapan mati dengan exit 255 dan Docker tidak mencoba lagi (insiden 2026-07-26, seluruh stack mati selama 25 jam).
 
 ```bash
-# Cek port yang sudah terpakai sebelum menambah ports:
+# Cek port yang sudah terpakai
 ss -ltn | awk '{print $4}' | grep -oE '[0-9]+$' | sort -un
 ```
 
-| Service | Port Host |
+Port yang digunakan project ini:
+
+| Service | Port |
 |---|---|
 | App | `8020` |
 | phpMyAdmin | `8086` |
-| DB (MySQL) | *(tidak publish port)* |
+| DB | tidak publish port ke host |
 
-**Aturan wajib:**
-- ❌ Jangan publish port host kecuali benar-benar diakses dari luar
-- ❌ Jangan pakai `container_name:` — bisa bentrok dengan project lain
-- ✅ Selalu cek port bebas sebelum menambah `ports:`
+Jangan pakai `container_name:` — mematikan namespacing compose dan bisa bentrok dengan project lain yang punya nama service sama.
 
-### 🔄 Hot Reload Kode
+### Code Hot Reload
 
-Container `app` me-mount root project ke `/var/www/html` — **perubahan kode langsung berlaku tanpa rebuild**, dengan jeda sampai 60 detik (opcache `revalidate_freq=60`).
+Container `app` me-mount root project ke `/var/www/html` — perubahan kode langsung berlaku tanpa rebuild, dengan jeda sampai 60 detik (`opcache.revalidate_freq=60`). Aset Vite tetap harus di-build ulang (`npm run build`) agar class Tailwind baru ikut ter-compile.
 
-> Aset Vite tetap harus di-build ulang (`npm run build`) agar class Tailwind baru ikut ter-compile.
+### Watchdog
 
-### 🐕 Watchdog
-
-`docker/watchdog.sh` (cron tiap 5 menit) menyalakan ulang stack bila `/up` mati atau ada service yang tidak `running`.
+`docker/watchdog.sh` dipasang via cron tiap 5 menit. Menyalakan ulang stack bila `/up` tidak merespons atau ada service compose yang tidak `running`.
 
 ```
 Log: storage/logs/watchdog.log
 ```
 
-### 💾 Backup Database
+### Database Backup
 
-`docker/backup-db.sh` (cron tiap hari 03:00) men-dump `sapto_db` ke `BACKUPP_SAPTO_PROD/sapto_db_<timestamp>.sql.gz` — retensi 14 hari.
+`docker/backup-db.sh` dijalankan via cron tiap hari pukul 03:00. Men-dump `sapto_db` ke `BACKUPP_SAPTO_PROD/sapto_db_<timestamp>.sql.gz` dengan retensi 14 hari.
 
-> **Ini satu-satunya sumber pemulihan untuk:**
-> - Tabel `users` (daftar admin)
-> - Tabel `penugasan` (hak akses korprodi/dekan/rektor)
->
-> Tabel lain adalah mirror Feeder yang bisa disinkron ulang.
+Ini satu-satunya sumber pemulihan untuk tabel `users` (daftar admin) dan `penugasan` (hak akses korprodi/dekan/rektor). Tabel lain adalah mirror Feeder yang bisa disinkron ulang.
 
 ```
 Log: storage/logs/backup.log
 ```
 
-### 🌿 Branch Strategy
+### Branch Strategy
 
-| Branch | Fungsi |
+| Branch | Keterangan |
 |---|---|
-| `main` | Branch utama (production) |
-| `dev-prod` / `DEV` | Kerja harian |
+| `main` | Branch utama — production |
+| `dev-prod`, `DEV` | Kerja harian |
 | `dev-<nama>` | Branch pribadi developer |
-| `archive/*` | Branch tidak aktif yang diarsipkan |
+| `archive/*` | Branch tidak aktif |
 
-> Semua perubahan digabung ke `main` lewat **pull request**.
+Semua perubahan digabung ke `main` lewat pull request.
 
 ---
 
-## 👥 Tim Pengembang
-
-<div align="center">
+## Contributors
 
 <table>
   <tr>
     <td align="center">
       <a href="https://github.com/XPPawto">
-        <img src="https://github.com/XPPawto.png" width="80" height="80" style="border-radius:50%"/><br/>
-        <sub><b>XPPawto</b></sub>
+        <img src="https://github.com/XPPawto.png" width="64" height="64" style="border-radius:50%" /><br />
+        <sub>XPPawto</sub>
       </a>
     </td>
     <td align="center">
       <a href="https://github.com/HazI66">
-        <img src="https://github.com/HazI66.png" width="80" height="80" style="border-radius:50%"/><br/>
-        <sub><b>HazI66</b></sub>
+        <img src="https://github.com/HazI66.png" width="64" height="64" style="border-radius:50%" /><br />
+        <sub>HazI66</sub>
       </a>
     </td>
     <td align="center">
       <a href="https://github.com/Anomabz">
-        <img src="https://github.com/Anomabz.png" width="80" height="80" style="border-radius:50%"/><br/>
-        <sub><b>Anomabz</b></sub>
+        <img src="https://github.com/Anomabz.png" width="64" height="64" style="border-radius:50%" /><br />
+        <sub>Anomabz</sub>
       </a>
     </td>
     <td align="center">
       <a href="https://github.com/AryaKusuma222">
-        <img src="https://github.com/AryaKusuma222.png" width="80" height="80" style="border-radius:50%"/><br/>
-        <sub><b>AryaKusuma222</b></sub>
+        <img src="https://github.com/AryaKusuma222.png" width="64" height="64" style="border-radius:50%" /><br />
+        <sub>AryaKusuma222</sub>
       </a>
     </td>
   </tr>
 </table>
 
-</div>
-
 ---
 
-<div align="center">
-
-**SAPTO** — Sistem Aplikasi Pelaporan Tridharma Universitas Sriwijaya
-
-[![Website](https://img.shields.io/badge/🌐_sapto.unsri.ac.id-Visit-blue?style=for-the-badge)](https://sapto.unsri.ac.id)
-
-*Built with ❤️ at Universitas Sriwijaya*
-
-</div>
+<sub>Universitas Sriwijaya — <a href="https://sapto.unsri.ac.id">sapto.unsri.ac.id</a></sub>
