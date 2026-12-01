@@ -1,3 +1,61 @@
+<div align="center">
+  <img src="https://cdn.phototourl.com/free/2026-09-13-e68a5d0b-4f75-4fbb-bf02-7cc6526902f6.png" alt="SAPTO" width="720" />
+
+  <br/>
+  <br/>
+
+  <p>
+    <a href="https://sapto.unsri.ac.id"><img src="https://img.shields.io/badge/live-sapto.unsri.ac.id-0969da?style=flat-square" /></a>
+    <img src="https://img.shields.io/badge/Laravel-13-FF2D20?style=flat-square&logo=laravel&logoColor=white" />
+    <img src="https://img.shields.io/badge/PHP-8.5-777BB4?style=flat-square&logo=php&logoColor=white" />
+    <img src="https://img.shields.io/badge/MySQL-8-4479A1?style=flat-square&logo=mysql&logoColor=white" />
+    <img src="https://img.shields.io/badge/Tailwind_CSS-4-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white" />
+    <img src="https://img.shields.io/badge/Docker-Compose-2496ED?style=flat-square&logo=docker&logoColor=white" />
+    <a href="https://portal-sso.unsri.ac.id"><img src="https://img.shields.io/badge/SSO-Keycloak_UNSRI-4C90C0?style=flat-square&logo=keycloak&logoColor=white" /></a>
+  </p>
+
+  <br/>
+
+  <p>Built by</p>
+
+  <table>
+    <tr>
+      <td align="center">
+        <a href="https://github.com/XPPawto">
+          <img src="https://avatars.githubusercontent.com/XPPawto?v=4" width="72" style="border-radius:50%" />
+          <br/>
+          <sub><b>XPPawto</b></sub>
+        </a>
+      </td>
+      <td align="center">
+        <a href="https://github.com/HazI66">
+          <img src="https://avatars.githubusercontent.com/HazI66?v=4" width="72" style="border-radius:50%" />
+          <br/>
+          <sub><b>HazI66</b></sub>
+        </a>
+      </td>
+      <td align="center">
+        <a href="https://github.com/Anomabz">
+          <img src="https://avatars.githubusercontent.com/Anomabz?v=4" width="72" style="border-radius:50%" />
+          <br/>
+          <sub><b>Anomabz</b></sub>
+        </a>
+      </td>
+      <td align="center">
+        <a href="https://github.com/AryaKusuma222">
+          <img src="https://avatars.githubusercontent.com/AryaKusuma222?v=4" width="72" style="border-radius:50%" />
+          <br/>
+          <sub><b>AryaKusuma222</b></sub>
+        </a>
+      </td>
+    </tr>
+  </table>
+</div>
+
+<br/>
+
+---
+
 # SAPTO
 
 Aplikasi pelaporan Tridharma Universitas Sriwijaya. Menyajikan tabel-tabel
