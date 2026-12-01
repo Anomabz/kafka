@@ -37,3 +37,6 @@ Thumbs.db
 
 # Claude Code local tooling
 /.claude
+
+# File output terminal yang pernah ter-commit (filename tidak valid di Windows)
+SaptoKurikulumRepository::class)->summary(2025, null, $id)['rows'])]
