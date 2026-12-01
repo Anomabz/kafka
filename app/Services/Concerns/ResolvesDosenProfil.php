@@ -7,22 +7,18 @@ use Illuminate\Support\Facades\DB;
 /**
  * Profil dosen untuk tabel keluarga 3.a (Dosen Tetap 3.a.1, Dosen Tidak Tetap
  * 3.a.4): pendidikan magister/doktor + bidang keahlian, jabatan akademik, dan
- * sertifikat pendidik/kompetensi. Diekstrak dari SaptoDosenTetapRepository
- * supaya kedua tabel memakai aturan yang sama persis.
+ * sertifikat pendidik/kompetensi.
  *
- * id_dosen (feeder) diperlakukan sama dengan id_sdm (SISTER) -- terverifikasi
- * cocok untuk >99% dosen tetap.
+ * id_dosen (feeder) diperlakukan sama dengan id_sdm (SISTER).
  */
 trait ResolvesDosenProfil
 {
     /**
      * Pendidikan magister/doktor + bidang keahlian per dosen dari
-     * riwayat_pendidikan_dosen. Sp-1 disetarakan ke level magister, Sp-2 ke
+     * sister_list_pendidikan_formal. Sp-1 disetarakan ke level magister, Sp-2 ke
      * level doktor (konvensi BAN-PT untuk prodi kesehatan/profesi). Bila
      * seorang dosen punya lebih dari satu baris di level yang sama, ambil
-     * yang tahun_lulus-nya paling baru. "Bidang Keahlian" adalah heuristik:
-     * bidang studi dari jenjang pendidikan tertinggi yang tercatat (tidak ada
-     * kolom bidang keahlian eksplisit di sumber).
+     * yang tahun_lulus-nya paling baru.
      *
      * @param  array<int, string>  $dosenIds
      * @return array<string, array{magister: ?string, doktor: ?string, bidang_keahlian: ?string}>
@@ -32,6 +28,7 @@ trait ResolvesDosenProfil
         if ($dosenIds === []) {
             return [];
         }
+
         $magisterJenjang = ['S2', 'S2 Terapan', 'Sp-1'];
         $doktorJenjang = ['S3', 'S3 Terapan', 'Sp-2'];
         $rankOf = fn (string $jenjang): int => match (true) {
@@ -40,35 +37,51 @@ trait ResolvesDosenProfil
             $jenjang === 'S1' => 1,
             default => 0,
         };
-        $rows = DB::table('riwayat_pendidikan_dosen')
-            ->select('id_dosen', 'nama_jenjang_pendidikan', 'nama_bidang_studi', 'nama_perguruan_tinggi', 'tahun_lulus')
-            ->whereIn('id_dosen', $dosenIds)
-            ->whereIn('nama_jenjang_pendidikan', [...$magisterJenjang, ...$doktorJenjang, 'S1'])
-            ->orderBy('tahun_lulus', 'desc')
-            ->get();
+
         $byDosen = [];
-        foreach ($rows as $row) {
-            $dosenId = (string) $row->id_dosen;
-            $jenjang = (string) $row->nama_jenjang_pendidikan;
-            // "*" adalah konvensi feeder PDDIKTI untuk bidang studi "tidak diisi".
-            $bidangStudi = ($row->nama_bidang_studi && $row->nama_bidang_studi !== '*') ? (string) $row->nama_bidang_studi : null;
-            $perguruanTinggi = trim((string) ($row->nama_perguruan_tinggi ?? ''));
-            // Hindari "- - Universitas X" saat bidang studi kosong: tampilkan
-            // hanya yang ada (bidang, PT, atau "-" jika dua-duanya kosong).
-            $label = trim(implode(' - ', array_filter([$bidangStudi, $perguruanTinggi ?: null]))) ?: '-';
-            $byDosen[$dosenId] ??= ['magister' => null, 'doktor' => null, 'bidang_keahlian' => null, 'rank' => 0];
-            if (in_array($jenjang, $magisterJenjang, true) && $byDosen[$dosenId]['magister'] === null) {
-                $byDosen[$dosenId]['magister'] = $label;
-            }
-            if (in_array($jenjang, $doktorJenjang, true) && $byDosen[$dosenId]['doktor'] === null) {
-                $byDosen[$dosenId]['doktor'] = $label;
-            }
-            $rank = $rankOf($jenjang);
-            if ($bidangStudi !== null && $rank > $byDosen[$dosenId]['rank']) {
-                $byDosen[$dosenId]['bidang_keahlian'] = $bidangStudi;
-                $byDosen[$dosenId]['rank'] = $rank;
+
+        foreach (array_chunk($dosenIds, 1000) as $chunk) {
+            $rows = DB::table('sister_list_pendidikan_formal')
+                ->select('id', 'id_sdm', 'jenjang_pendidikan', 'bidang_studi', 'nama_perguruan_tinggi', 'tahun_lulus')
+                ->whereIn('id_sdm', $chunk)
+                ->whereIn('jenjang_pendidikan', [...$magisterJenjang, ...$doktorJenjang, 'S1'])
+                ->orderByRaw('CAST(tahun_lulus AS UNSIGNED) DESC')
+                ->orderBy('id', 'desc')
+                ->get();
+
+            foreach ($rows as $row) {
+                $dosenId = (string) ($row->id_sdm ?? '');
+                if ($dosenId === '') {
+                    continue;
+                }
+
+                $jenjang = trim((string) ($row->jenjang_pendidikan ?? ''));
+                // "*" adalah konvensi untuk bidang studi "tidak diisi".
+                $rawBidang = trim((string) ($row->bidang_studi ?? ''));
+                $bidangStudi = ($rawBidang !== '' && $rawBidang !== '*')
+                    ? $rawBidang
+                    : null;
+                $perguruanTinggi = trim((string) ($row->nama_perguruan_tinggi ?? ''));
+                $label = trim(implode(' - ', array_filter([$bidangStudi, $perguruanTinggi ?: null]))) ?: '-';
+
+                $byDosen[$dosenId] ??= ['magister' => null, 'doktor' => null, 'bidang_keahlian' => null, 'rank' => 0];
+
+                if (in_array($jenjang, $magisterJenjang, true) && $byDosen[$dosenId]['magister'] === null) {
+                    $byDosen[$dosenId]['magister'] = $label;
+                }
+
+                if (in_array($jenjang, $doktorJenjang, true) && $byDosen[$dosenId]['doktor'] === null) {
+                    $byDosen[$dosenId]['doktor'] = $label;
+                }
+
+                $rank = $rankOf($jenjang);
+                if ($bidangStudi !== null && $rank > $byDosen[$dosenId]['rank']) {
+                    $byDosen[$dosenId]['bidang_keahlian'] = $bidangStudi;
+                    $byDosen[$dosenId]['rank'] = $rank;
+                }
             }
         }
+
         return $byDosen;
     }
 
@@ -85,42 +98,41 @@ trait ResolvesDosenProfil
             return [];
         }
 
-        // Sesuaikan dengan tanggal acuan TS yang digunakan SAPTO.
         $tanggalAkhirTs = ($ts + 1).'-08-31';
         $academicRanks = ['Tenaga Pengajar', 'Asisten Ahli', 'Lektor', 'Lektor Kepala', 'Profesor', 'Guru Besar'];
 
-        $rows = DB::table('sister_list_jabatan_fungsional')
-            ->select('id_sdm', 'jabatan_fungsional', 'tanggal_mulai')
-            ->whereIn('id_sdm', $dosenIds)
-            ->whereIn('jabatan_fungsional', $academicRanks)
-            ->whereNotNull('tanggal_mulai')
-            ->where('tanggal_mulai', '<=', $tanggalAkhirTs)
-            ->orderBy('tanggal_mulai', 'desc')
-            ->get();
-
         $byDosen = [];
 
-        foreach ($rows as $row) {
-            $dosenId = (string) $row->id_sdm;
+        foreach (array_chunk($dosenIds, 1000) as $chunk) {
+            $rows = DB::table('sister_list_jabatan_fungsional')
+                ->select('id_sdm', 'jabatan_fungsional', 'tanggal_mulai')
+                ->whereIn('id_sdm', $chunk)
+                ->whereIn('jabatan_fungsional', $academicRanks)
+                ->whereNotNull('tanggal_mulai')
+                ->where('tanggal_mulai', '<=', $tanggalAkhirTs)
+                ->orderBy('tanggal_mulai', 'desc')
+                ->get();
 
-            if (isset($byDosen[$dosenId])) {
-                continue;
+            foreach ($rows as $row) {
+                $dosenId = (string) $row->id_sdm;
+                if ($dosenId === '' || isset($byDosen[$dosenId])) {
+                    continue;
+                }
+
+                $jabatan = trim((string) $row->jabatan_fungsional);
+                $byDosen[$dosenId] = in_array($jabatan, ['Profesor', 'Guru Besar'], true)
+                    ? 'Guru Besar'
+                    : $jabatan;
             }
-
-            $jabatan = trim((string) $row->jabatan_fungsional);
-            $byDosen[$dosenId] = in_array($jabatan, ['Profesor', 'Guru Besar'], true)
-                ? 'Guru Besar'
-                : $jabatan;
         }
 
         return $byDosen;
     }
 
     /**
-     * Sertifikat pendidik profesional (Serdos) + kompetensi/profesi terbaru
-     * per dosen dari riwayat_sertifikasi_dosen. "Sertifikasi Asesor BKD"
-     * sengaja tidak dipetakan ke kolom manapun — itu sertifikasi penilai beban
-     * kerja dosen, konsepnya beda dari sertifikat pendidik/kompetensi.
+     * Sertifikat pendidik dari `sister_list_sertifikasi_dosen` dan
+     * sertifikat kompetensi/profesi dari `sister_list_sertifikasi_profesi`.
+     * `jenis_sertifikasi` diisikan apa adanya tanpa difilter.
      *
      * @param  array<int, string>  $dosenIds
      * @return array<string, array{pendidik: ?string, kompetensi: ?string}>
@@ -130,27 +142,69 @@ trait ResolvesDosenProfil
         if ($dosenIds === []) {
             return [];
         }
-        $pendidikJenis = ['Sertifikasi Dosen', 'Sertifikasi Dosen Kemenag'];
-        $kompetensiJenis = ['Sertifikasi Kompetensi', 'Sertifikasi Profesi'];
-        $rows = DB::table('riwayat_sertifikasi_dosen')
-            ->select('id_dosen', 'nama_jenis_sertifikasi', 'tahun_sertifikasi')
-            ->whereIn('id_dosen', $dosenIds)
-            ->whereIn('nama_jenis_sertifikasi', [...$pendidikJenis, ...$kompetensiJenis])
-            ->orderBy('tahun_sertifikasi', 'desc')
-            ->get();
+
         $byDosen = [];
-        foreach ($rows as $row) {
-            $dosenId = (string) $row->id_dosen;
-            $jenis = (string) $row->nama_jenis_sertifikasi;
-            $label = $row->tahun_sertifikasi ? "{$jenis} ({$row->tahun_sertifikasi})" : $jenis;
-            $byDosen[$dosenId] ??= ['pendidik' => null, 'kompetensi' => null];
-            if (in_array($jenis, $pendidikJenis, true) && $byDosen[$dosenId]['pendidik'] === null) {
-                $byDosen[$dosenId]['pendidik'] = $label;
-            }
-            if (in_array($jenis, $kompetensiJenis, true) && $byDosen[$dosenId]['kompetensi'] === null) {
-                $byDosen[$dosenId]['kompetensi'] = $label;
+
+        // 1. Sertifikat pendidik dari sister_list_sertifikasi_dosen
+        foreach (array_chunk($dosenIds, 1000) as $chunk) {
+            $dosenRows = DB::table('sister_list_sertifikasi_dosen')
+                ->select('id', 'id_sdm', 'jenis_sertifikasi', 'tahun_sertifikasi')
+                ->whereIn('id_sdm', $chunk)
+                ->orderByRaw('CAST(tahun_sertifikasi AS UNSIGNED) DESC')
+                ->orderBy('id', 'desc')
+                ->get();
+
+            foreach ($dosenRows as $row) {
+                $dosenId = (string) ($row->id_sdm ?? '');
+                if ($dosenId === '') {
+                    continue;
+                }
+
+                $byDosen[$dosenId] ??= ['pendidik' => null, 'kompetensi' => null];
+                if ($byDosen[$dosenId]['pendidik'] !== null) {
+                    continue;
+                }
+
+                $jenis = trim((string) ($row->jenis_sertifikasi ?? ''));
+                if ($jenis === '') {
+                    continue;
+                }
+
+                $tahun = trim((string) ($row->tahun_sertifikasi ?? ''));
+                $byDosen[$dosenId]['pendidik'] = $tahun !== '' ? "{$jenis} ({$tahun})" : $jenis;
             }
         }
+
+        // 2. Sertifikat kompetensi / profesi dari sister_list_sertifikasi_profesi
+        foreach (array_chunk($dosenIds, 1000) as $chunk) {
+            $profesiRows = DB::table('sister_list_sertifikasi_profesi')
+                ->select('id', 'id_sdm', 'jenis_sertifikasi', 'tahun_sertifikasi')
+                ->whereIn('id_sdm', $chunk)
+                ->orderByRaw('CAST(tahun_sertifikasi AS UNSIGNED) DESC')
+                ->orderBy('id', 'desc')
+                ->get();
+
+            foreach ($profesiRows as $row) {
+                $dosenId = (string) ($row->id_sdm ?? '');
+                if ($dosenId === '') {
+                    continue;
+                }
+
+                $byDosen[$dosenId] ??= ['pendidik' => null, 'kompetensi' => null];
+                if ($byDosen[$dosenId]['kompetensi'] !== null) {
+                    continue;
+                }
+
+                $jenis = trim((string) ($row->jenis_sertifikasi ?? ''));
+                if ($jenis === '') {
+                    continue;
+                }
+
+                $tahun = trim((string) ($row->tahun_sertifikasi ?? ''));
+                $byDosen[$dosenId]['kompetensi'] = $tahun !== '' ? "{$jenis} ({$tahun})" : $jenis;
+            }
+        }
+
         return $byDosen;
     }
 

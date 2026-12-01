@@ -83,43 +83,112 @@ class SaptoPenelitianRujukanTemaRepository
      */
     private function loadRows(array $years, string $prodiId): array
     {
-        $cacheKey = 'sapto:penelitian-rujukan-tema:v2:'.md5(json_encode([$years, $prodiId]));
+        $cacheKey = 'sapto:penelitian-rujukan-tema:v3:'.md5(json_encode([$years, $prodiId]));
 
         return Cache::remember($cacheKey, $this->cacheTtl(), function () use ($years, $prodiId): array {
-            // Tahun di-bind sebagai teks: substr() menghasilkan teks, dan SQLite
-            // (dipakai tes) tidak menyamakan teks dengan angka seperti MySQL.
             $yearStrings = array_map('strval', $years);
-            $in = implode(',', array_fill(0, count($yearStrings), '?'));
+            $yearSet = array_flip($years);
 
-            $raw = DB::select("
-                select
-                    dp.id_dosen,
-                    dp.nama_dosen,
-                    dp.id_registrasi_mahasiswa,
-                    dp.nama_mahasiswa,
-                    lam.judul,
-                    substr(lam.id_semester, 1, 4) as tahun
-                from list_aktivitas_mahasiswa lam
-                inner join dosen_pembimbing dp on dp.id_aktivitas = lam.id_aktivitas
-                where lam.id_prodi = ?
-                  and (lower(lam.nama_jenis_aktivitas) like '%tesis%' or lower(lam.nama_jenis_aktivitas) like '%disertasi%')
-                  and substr(lam.id_semester, 1, 4) in ({$in})
-                  and exists (
-                      select 1 from list_penugasan_dosen p
-                      where p.id_dosen = dp.id_dosen
-                        and p.a_sp_homebase = '1'
-                        and p.id_prodi = lam.id_prodi
-                        and substr(p.nama_tahun_ajaran, 1, 4) = substr(lam.id_semester, 1, 4)
-                  )
-            ", array_merge([$prodiId], $yearStrings));
+            $raw = DB::table('list_aktivitas_mahasiswa as lam')
+                ->join('dosen_pembimbing as dp', 'dp.id_aktivitas', '=', 'lam.id_aktivitas')
+                ->select([
+                    'dp.id_dosen',
+                    'dp.nama_dosen',
+                    'dp.id_registrasi_mahasiswa',
+                    'dp.nama_mahasiswa',
+                    'lam.judul',
+                    'lam.id_semester',
+                    'lam.nama_jenis_aktivitas',
+                ])
+                ->where('lam.id_prodi', $prodiId)
+                ->whereNotNull('lam.id_semester')
+                ->where('lam.id_semester', '<>', '')
+                ->where(function ($q) use ($yearStrings): void {
+                    foreach ($yearStrings as $idx => $y) {
+                        if ($idx === 0) {
+                            $q->where('lam.id_semester', 'like', $y.'%');
+                        } else {
+                            $q->orWhere('lam.id_semester', 'like', $y.'%');
+                        }
+                    }
+                })
+                ->where(function ($q): void {
+                    $q->where('lam.nama_jenis_aktivitas', 'like', '%tesis%')
+                        ->orWhere('lam.nama_jenis_aktivitas', 'like', '%Tesis%')
+                        ->orWhere('lam.nama_jenis_aktivitas', 'like', '%TESIS%')
+                        ->orWhere('lam.nama_jenis_aktivitas', 'like', '%disertasi%')
+                        ->orWhere('lam.nama_jenis_aktivitas', 'like', '%Disertasi%')
+                        ->orWhere('lam.nama_jenis_aktivitas', 'like', '%DISERTASI%');
+                })
+                ->get();
+
+            if ($raw->isEmpty()) {
+                return [];
+            }
+
+            $dosenIds = [];
+            foreach ($raw as $r) {
+                $dId = trim((string) ($r->id_dosen ?? ''));
+                if ($dId !== '') {
+                    $dosenIds[$dId] = true;
+                }
+            }
+
+            if ($dosenIds === []) {
+                return [];
+            }
+
+            // Ambil peta homebase dosen pada prodi & tahun ajaran terkait secara terchunk.
+            $homebaseByYearDosen = [];
+            foreach (array_chunk(array_keys($dosenIds), 1000) as $chunk) {
+                $hbRows = DB::table('list_penugasan_dosen')
+                    ->select(['id_dosen', 'nama_tahun_ajaran'])
+                    ->where('a_sp_homebase', '1')
+                    ->where('id_prodi', $prodiId)
+                    ->whereIn('id_dosen', $chunk)
+                    ->where(function ($q) use ($yearStrings): void {
+                        foreach ($yearStrings as $idx => $y) {
+                            if ($idx === 0) {
+                                $q->where('nama_tahun_ajaran', 'like', $y.'%');
+                            } else {
+                                $q->orWhere('nama_tahun_ajaran', 'like', $y.'%');
+                            }
+                        }
+                    })
+                    ->get();
+
+                foreach ($hbRows as $hb) {
+                    $thn = (int) substr(trim((string) ($hb->nama_tahun_ajaran ?? '')), 0, 4);
+                    $dId = trim((string) ($hb->id_dosen ?? ''));
+                    if ($dId !== '' && isset($yearSet[$thn])) {
+                        $homebaseByYearDosen[$thn][$dId] = true;
+                    }
+                }
+            }
+
+            if ($homebaseByYearDosen === []) {
+                return [];
+            }
 
             $unik = [];
 
             foreach ($raw as $row) {
+                $jenis = mb_strtolower(trim((string) ($row->nama_jenis_aktivitas ?? '')));
+                if (! str_contains($jenis, 'tesis') && ! str_contains($jenis, 'disertasi')) {
+                    continue;
+                }
+
+                $tahun = (int) substr(trim((string) ($row->id_semester ?? '')), 0, 4);
+                $dosenId = trim((string) ($row->id_dosen ?? ''));
+                if ($dosenId === '' || ! isset($homebaseByYearDosen[$tahun][$dosenId])) {
+                    continue;
+                }
+
                 $judul = trim((string) ($row->judul ?? ''));
-                $mahasiswa = trim((string) ($row->id_registrasi_mahasiswa ?? '')) ?: mb_strtolower(trim((string) ($row->nama_mahasiswa ?? '')));
-                $kunci = implode('|', [(string) $row->id_dosen, $mahasiswa, mb_strtolower(preg_replace('/\s+/', ' ', $judul))]);
-                $tahun = (int) $row->tahun;
+                $mahasiswa = trim((string) ($row->id_registrasi_mahasiswa ?? ''))
+                    ?: mb_strtolower(trim((string) ($row->nama_mahasiswa ?? '')));
+                $normalizedJudul = mb_strtolower(preg_replace('/\s+/', ' ', $judul) ?? $judul);
+                $kunci = implode('|', [$dosenId, $mahasiswa, $normalizedJudul]);
 
                 if (isset($unik[$kunci]) && $unik[$kunci]['tahun'] >= $tahun) {
                     continue;
@@ -173,19 +242,38 @@ class SaptoPenelitianRujukanTemaRepository
      */
     private function availableYears(): array
     {
-        return Cache::remember('sapto:penelitian-rujukan-tema:years:v2', $this->cacheTtl(), function (): array {
-            $rows = DB::select("
-                select distinct substr(id_semester, 1, 4) as thn
-                from list_aktivitas_mahasiswa
-                where (lower(nama_jenis_aktivitas) like '%tesis%' or lower(nama_jenis_aktivitas) like '%disertasi%')
-                  and id_semester is not null and id_semester <> ''
-                order by thn desc
-            ");
+        return Cache::remember('sapto:penelitian-rujukan-tema:years:v3', $this->cacheTtl(), function (): array {
+            $semesters = DB::table('list_aktivitas_mahasiswa')
+                ->whereNotNull('id_semester')
+                ->where('id_semester', '<>', '')
+                ->where(function ($q): void {
+                    $q->where('nama_jenis_aktivitas', 'like', '%tesis%')
+                        ->orWhere('nama_jenis_aktivitas', 'like', '%Tesis%')
+                        ->orWhere('nama_jenis_aktivitas', 'like', '%TESIS%')
+                        ->orWhere('nama_jenis_aktivitas', 'like', '%disertasi%')
+                        ->orWhere('nama_jenis_aktivitas', 'like', '%Disertasi%')
+                        ->orWhere('nama_jenis_aktivitas', 'like', '%DISERTASI%');
+                })
+                ->distinct()
+                ->pluck('id_semester');
 
-            return array_values(array_filter(
-                array_map(fn (object $row): int => (int) $row->thn, $rows),
-                fn (int $year): bool => $year >= 2000 && $year <= 2100,
-            ));
+            $years = [];
+            foreach ($semesters as $sem) {
+                $jenis = (string) $sem;
+                $thn = (int) substr(trim($jenis), 0, 4);
+                if ($thn >= 2000 && $thn <= 2100) {
+                    $years[$thn] = $thn;
+                }
+            }
+
+            rsort($years, SORT_NUMERIC);
+
+            return array_values($years);
         });
+    }
+
+    private function cacheTtl(): int
+    {
+        return max(1, (int) config('services.pangkalan_data.cache_ttl', 3600));
     }
 }

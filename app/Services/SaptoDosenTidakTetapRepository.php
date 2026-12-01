@@ -66,9 +66,10 @@ class SaptoDosenTidakTetapRepository
         $roster = $scopeProdiIds === [] ? [] : $this->roster($ts, $scopeProdiIds);
 
         $dosenIds = array_values(array_unique(array_map(fn (array $row): string => (string) $row['id_dosen'], $roster)));
-        $pendidikan = $this->pendidikanByDosen($dosenIds);
-        $jabatan = $this->jabatanAkademikByDosen($dosenIds, $ts);
-        $sertifikat = $this->sertifikatByDosen($dosenIds);
+        $profil = $this->cachedProfilDosen($ts, $dosenIds);
+        $pendidikan = $profil['pendidikan'];
+        $jabatan = $profil['jabatan'];
+        $sertifikat = $profil['sertifikat'];
 
         $rows = collect($roster)
             ->map(function (array $row) use ($programIndex, $pendidikan, $jabatan, $sertifikat): array {
@@ -154,6 +155,32 @@ class SaptoDosenTidakTetapRepository
     }
 
     /**
+     * Cache profil (pendidikan, jabatan, sertifikat) per TS & daftar dosen
+     * agar pemanggilan berulang pada scope berbeda tidak mengulang query.
+     *
+     * @param  array<int, string>  $dosenIds
+     * @return array{pendidikan: array, jabatan: array, sertifikat: array}
+     */
+    private function cachedProfilDosen(int $ts, array $dosenIds): array
+    {
+        if ($dosenIds === []) {
+            return ['pendidikan' => [], 'jabatan' => [], 'sertifikat' => []];
+        }
+
+        $sortedIds = $dosenIds;
+        sort($sortedIds);
+        $cacheKey = 'sapto:dosen-tidak-tetap:profil:v1:' . $ts . ':' . md5(json_encode($sortedIds));
+
+        return Cache::remember($cacheKey, $this->cacheTtl(), function () use ($dosenIds, $ts): array {
+            return [
+                'pendidikan' => $this->pendidikanByDosen($dosenIds),
+                'jabatan' => $this->jabatanAkademikByDosen($dosenIds, $ts),
+                'sertifikat' => $this->sertifikatByDosen($dosenIds),
+            ];
+        });
+    }
+
+    /**
      * Satu baris per pasangan dosen + prodi (lihat docblock kelas).
      *
      * @param  array<int, string>|null  $scopeProdiIds  null = semua prodi
@@ -161,17 +188,18 @@ class SaptoDosenTidakTetapRepository
      */
     private function roster(int $ts, ?array $scopeProdiIds): array
     {
-        $cacheKey = 'sapto:dosen-tidak-tetap:v7:'.md5(json_encode([$ts, $scopeProdiIds]));
+        $cacheKey = 'sapto:dosen-tidak-tetap:v8:'.md5(json_encode([$ts, $scopeProdiIds]));
 
         return Cache::remember($cacheKey, $this->cacheTtl(), function () use ($ts, $scopeProdiIds): array {
+            $tsStr = (string) $ts;
             $tetap = array_flip($this->dosenTetapIds($ts));
             $byPair = [];
 
             // 1) Penugasan berkode G di prodi pada TS, homebase 0 maupun 1.
-            //    Kode G yang menentukan: selalu masuk, tidak disaring status tetap.
             $penugasan = DB::table('list_penugasan_dosen')
                 ->select('id_dosen', 'nama_dosen', 'nidn', 'nuptk', 'jk', 'id_prodi', 'nama_program_studi')
-                ->whereRaw('substr(nama_tahun_ajaran,1,4) = ?', [(string) $ts])
+                ->where('nama_tahun_ajaran', 'like', $tsStr . '%')
+                ->whereRaw('substr(nama_tahun_ajaran,1,4) = ?', [$tsStr])
                 ->whereIn('id_ikatan_kerja', self::IKATAN_TIDAK_TETAP)
                 ->whereIn('id_prodi', $this->prodiValidSubquery());
 
@@ -179,10 +207,6 @@ class SaptoDosenTidakTetapRepository
                 $penugasan->whereIn('id_prodi', $scopeProdiIds);
             }
 
-            // Kecuali dosen yang pada TS yang sama JUGA punya penugasan berkode
-            // tetap di prodi yang sama -> status tetap yang menang (mis. DEWI
-            // PRATITA TS 2025: G hb0 -> N hb1 di S1 Pend. Ekonomi, diangkat
-            // PPPK di tengah tahun). Tanpa ini ia tercatat ganda di 3.a.1 & 3.a.4.
             $tetapDiProdi = $this->pasanganTetap($ts);
 
             foreach ($penugasan->cursor() as $row) {
@@ -192,11 +216,15 @@ class SaptoDosenTidakTetapRepository
                 $this->tambahPasangan($byPair, [], (array) $row);
             }
 
-            // 2) Mengajar kelas di prodi pada TS dan bukan dosen tetap (dosen
-            //    tetap yang mengajar di PS lain masuk Tabel 3.a.1).
+            // 2) Mengajar kelas di prodi pada TS dan bukan dosen tetap.
+            $periodCol = DB::connection()->getDriverName() === 'sqlite'
+                ? 'substr(id_semester,1,4)'
+                : 'left(id_semester,4)';
+
             $pengajar = DB::table('dosen_pengajar_kelas_kuliah')
                 ->select('id_dosen', 'nama_dosen', 'nidn', 'nuptk', 'id_prodi')
-                ->whereRaw('left(id_semester,4) = ?', [(string) $ts])
+                ->where('id_semester', 'like', $tsStr . '%')
+                ->whereRaw("{$periodCol} = ?", [$tsStr])
                 ->whereNotNull('id_dosen')
                 ->where('id_dosen', '<>', '')
                 ->whereIn('id_prodi', $this->prodiValidSubquery());
@@ -266,45 +294,52 @@ class SaptoDosenTidakTetapRepository
     }
 
     /**
-     * id_dosen yang berstatus dosen tetap pada TS (definisi 3.a.1).
+     * id_dosen yang berstatus dosen tetap pada TS (definisi 3.a.1), di-cache per TS.
      *
      * @return array<int, string>
      */
     private function dosenTetapIds(int $ts): array
     {
-        // Homebase 1 maupun 0: kode tetap (A/B/F/H/I/N) yang menentukan.
-        // Dosen A + homebase 0 (mis. HERSYAMSI TS 2025) masuk 3.a.1, bukan sini.
-        return DB::table('list_penugasan_dosen')
-            ->whereIn('id_ikatan_kerja', self::IKATAN_TETAP)
-            ->whereRaw('substr(nama_tahun_ajaran,1,4) = ?', [(string) $ts])
-            ->whereNotNull('id_dosen')
-            ->distinct()
-            ->pluck('id_dosen')
-            ->map(fn ($id): string => (string) $id)
-            ->all();
+        return Cache::remember('sapto:dosen-tidak-tetap:tetap-ids:v1:' . $ts, $this->cacheTtl(), function () use ($ts): array {
+            $tsStr = (string) $ts;
+
+            return DB::table('list_penugasan_dosen')
+                ->whereIn('id_ikatan_kerja', self::IKATAN_TETAP)
+                ->where('nama_tahun_ajaran', 'like', $tsStr . '%')
+                ->whereRaw('substr(nama_tahun_ajaran,1,4) = ?', [$tsStr])
+                ->whereNotNull('id_dosen')
+                ->distinct()
+                ->pluck('id_dosen')
+                ->map(fn ($id): string => (string) $id)
+                ->all();
+        });
     }
 
     /**
-     * Pasangan "id_dosen|id_prodi" yang punya penugasan berkode tetap pada TS
-     * (homebase 1 maupun 0).
+     * Pasangan "id_dosen|id_prodi" yang punya penugasan berkode tetap pada TS,
+     * di-cache per TS.
      *
      * @return array<string, true>
      */
     private function pasanganTetap(int $ts): array
     {
-        $pairs = [];
-        $rows = DB::table('list_penugasan_dosen')
-            ->select('id_dosen', 'id_prodi')
-            ->whereIn('id_ikatan_kerja', self::IKATAN_TETAP)
-            ->whereRaw('substr(nama_tahun_ajaran,1,4) = ?', [(string) $ts])
-            ->whereNotNull('id_dosen')
-            ->cursor();
+        return Cache::remember('sapto:dosen-tidak-tetap:pasangan-tetap:v1:' . $ts, $this->cacheTtl(), function () use ($ts): array {
+            $tsStr = (string) $ts;
+            $pairs = [];
+            $rows = DB::table('list_penugasan_dosen')
+                ->select('id_dosen', 'id_prodi')
+                ->whereIn('id_ikatan_kerja', self::IKATAN_TETAP)
+                ->where('nama_tahun_ajaran', 'like', $tsStr . '%')
+                ->whereRaw('substr(nama_tahun_ajaran,1,4) = ?', [$tsStr])
+                ->whereNotNull('id_dosen')
+                ->cursor();
 
-        foreach ($rows as $row) {
-            $pairs[(string) $row->id_dosen.'|'.(string) $row->id_prodi] = true;
-        }
+            foreach ($rows as $row) {
+                $pairs[(string) $row->id_dosen.'|'.(string) $row->id_prodi] = true;
+            }
 
-        return $pairs;
+            return $pairs;
+        });
     }
 
     /**

@@ -61,11 +61,13 @@ class SaptoPenelitianDtpsRepository
         $items = [];
         $seen = [];
 
-        foreach (DB::table('sister_detail_penelitian')
+        $rows = DB::table('sister_detail_penelitian')
             ->select('id', 'judul', 'tahun_pelaksanaan', 'jenis_skim', 'dana_dikti', 'dana_perguruan_tinggi', 'dana_institusi_lain', 'anggota')
             ->where('tahun_pelaksanaan', (string) $year)
             ->orderBy('judul')
-            ->cursor() as $row) {
+            ->get();
+
+        foreach ($rows as $row) {
             if (isset($seen[(string) $row->id])) {
                 continue;
             }
@@ -259,32 +261,49 @@ class SaptoPenelitianDtpsRepository
      */
     private function dtpsIds(int $year, ?array $scopeProdiIds): array
     {
-        $cacheKey = 'sapto:penelitian-dtps:roster:v2:'.md5(json_encode([$year, $scopeProdiIds]));
+        $cacheKey = 'sapto:penelitian-dtps:roster:v3:'.md5(json_encode([$year, $scopeProdiIds]));
 
         return Cache::remember($cacheKey, $this->cacheTtl(), function () use ($year, $scopeProdiIds): array {
+            $yearStr = (string) $year;
+            $periodExpr = DB::connection()->getDriverName() === 'sqlite'
+                ? 'substr(id_semester,1,4)'
+                : 'left(id_semester,4)';
+
             $homebase = DB::table('list_penugasan_dosen')
                 ->select('id_dosen')
                 ->distinct()
                 ->where('a_sp_homebase', '1')
-                ->whereRaw('substr(nama_tahun_ajaran,1,4) = ?', [(string) $year]);
+                ->where('nama_tahun_ajaran', 'like', $yearStr.'%')
+                ->whereRaw('substr(nama_tahun_ajaran,1,4) = ?', [$yearStr]);
 
             $pengajar = DB::table('dosen_pengajar_kelas_kuliah')
                 ->select('id_dosen')
                 ->distinct()
-                ->whereRaw('left(id_semester,4) = ?', [(string) $year]);
+                ->where('id_semester', 'like', $yearStr.'%')
+                ->whereRaw("{$periodExpr} = ?", [$yearStr])
+                ->whereNotNull('id_dosen')
+                ->where('id_dosen', '<>', '');
 
             if ($scopeProdiIds !== null) {
                 $homebase->whereIn('id_prodi', $scopeProdiIds);
                 $pengajar->whereIn('id_prodi', $scopeProdiIds);
             }
 
-            return $homebase->pluck('id_dosen')
-                ->merge($pengajar->pluck('id_dosen'))
-                ->map(fn (mixed $id): string => (string) $id)
-                ->filter(fn (string $id): bool => $id !== '')
-                ->unique()
-                ->values()
-                ->all();
+            $ids = [];
+            foreach ($homebase->pluck('id_dosen') as $id) {
+                $s = (string) $id;
+                if ($s !== '') {
+                    $ids[$s] = true;
+                }
+            }
+            foreach ($pengajar->pluck('id_dosen') as $id) {
+                $s = (string) $id;
+                if ($s !== '') {
+                    $ids[$s] = true;
+                }
+            }
+
+            return array_keys($ids);
         });
     }
 
@@ -297,17 +316,19 @@ class SaptoPenelitianDtpsRepository
      */
     private function penelitianRows(array $years): array
     {
-        $cacheKey = 'sapto:penelitian-dtps:penelitian:v1:'.md5(json_encode($years));
+        $cacheKey = 'sapto:penelitian-dtps:penelitian:v2:'.md5(json_encode($years));
 
         return Cache::remember($cacheKey, $this->cacheTtl(), function () use ($years): array {
             $yearStrings = array_map(fn (int $y): string => (string) $y, $years);
 
             $byId = [];
 
-            foreach (DB::table('sister_detail_penelitian')
+            $rows = DB::table('sister_detail_penelitian')
                 ->select('id', 'tahun_pelaksanaan', 'dana_dikti', 'dana_perguruan_tinggi', 'dana_institusi_lain', 'jenis_skim', 'anggota')
                 ->whereIn('tahun_pelaksanaan', $yearStrings)
-                ->cursor() as $row) {
+                ->get();
+
+            foreach ($rows as $row) {
                 $byId[(string) $row->id] ??= $row;
             }
 
@@ -348,11 +369,14 @@ class SaptoPenelitianDtpsRepository
             return [];
         }
 
-        return collect($decoded)
-            ->filter(fn (mixed $member): bool => is_array($member) && ($member['jenis'] ?? null) === 'Dosen' && ! empty($member['id_sdm']))
-            ->map(fn (array $member): string => (string) $member['id_sdm'])
-            ->values()
-            ->all();
+        $ids = [];
+        foreach ($decoded as $member) {
+            if (is_array($member) && ($member['jenis'] ?? null) === 'Dosen' && ! empty($member['id_sdm'])) {
+                $ids[] = (string) $member['id_sdm'];
+            }
+        }
+
+        return $ids;
     }
 
     /**

@@ -142,39 +142,45 @@ class SaptoEwmpDosenRepository
      */
     private function loadDosen(int $ts, string $prodiId): array
     {
-        // v6: tambah kolom Penunjang dari sister_list_bkd_penunjang. Versi
-        // dinaikkan agar cache lama (tanpa penunjang) tidak terpakai.
-        $cacheKey = 'sapto:ewmp-dosen:v6:'.md5(json_encode([$ts, $prodiId]));
+        $cacheKey = 'sapto:ewmp-dosen:v7:'.md5(json_encode([$ts, $prodiId]));
 
         return Cache::remember($cacheKey, $this->cacheTtl(), function () use ($ts, $prodiId): array {
             $semesters = ["{$ts}1", "{$ts}2", "{$ts}3"];
+            $yearPrefix = $ts.'%';
 
             // Roster = (a) DTPS: penugasan berkode tetap di prodi ini pada TS
             // (homebase 1 maupun 0 -- definisi sama dengan Tabel 3.a.1), DITAMBAH
             // (b) semua dosen yang mengajar kelas prodi ini pada semester TS,
             // tetap (homebase PS lain) maupun tidak tetap (keputusan pengguna).
-            // id_dosen => ['nama' => ..., 'dtps' => bool]
             $roster = [];
 
-            foreach (DB::table('list_penugasan_dosen')
+            $penugasanRows = DB::table('list_penugasan_dosen')
                 ->select('id_dosen', 'nama_dosen')
                 ->where('id_prodi', $prodiId)
                 ->whereIn('id_ikatan_kerja', self::IKATAN_TETAP)
-                ->whereRaw('substr(nama_tahun_ajaran, 1, 4) = ?', [(string) $ts])
-                ->cursor() as $r) {
+                ->where('nama_tahun_ajaran', 'like', $yearPrefix)
+                ->whereNotNull('id_dosen')
+                ->where('id_dosen', '<>', '')
+                ->get();
+
+            foreach ($penugasanRows as $r) {
                 $id = (string) $r->id_dosen;
                 if ($id !== '') {
                     $roster[$id] = ['nama' => (string) ($r->nama_dosen ?? ''), 'dtps' => true];
                 }
             }
 
-            foreach (DB::table('dosen_pengajar_kelas_kuliah')
-                ->select('id_dosen', 'nama_dosen')
+            $pengajarProdiRows = DB::table('dosen_pengajar_kelas_kuliah')
+                ->select('id_dosen')
+                ->selectRaw('MAX(nama_dosen) as nama_dosen')
                 ->where('id_prodi', $prodiId)
                 ->whereIn('id_semester', $semesters)
                 ->whereNotNull('id_dosen')
                 ->where('id_dosen', '<>', '')
-                ->cursor() as $r) {
+                ->groupBy('id_dosen')
+                ->get();
+
+            foreach ($pengajarProdiRows as $r) {
                 $id = (string) $r->id_dosen;
                 $roster[$id] ??= ['nama' => (string) ($r->nama_dosen ?? ''), 'dtps' => false];
                 if ($roster[$id]['nama'] === '') {
@@ -182,27 +188,29 @@ class SaptoEwmpDosenRepository
                 }
             }
 
-            $present = DB::table('dosen_pengajar_kelas_kuliah')
-                ->whereIn('id_semester', $semesters)
-                ->distinct()
-                ->pluck('id_semester')
-                ->map(fn ($s): string => (string) $s)
-                ->sort()
-                ->values()
-                ->all();
+            $present = $this->presentSemesters($ts, $semesters);
+
+            if ($roster === []) {
+                return [[], $present];
+            }
 
             $ids = array_map('strval', array_keys($roster));
 
+            // Agregasi beban mengajar langsung di SQL per (id_dosen, id_prodi).
             $load = [];
             foreach (array_chunk($ids, 500) as $chunk) {
-                foreach (DB::table('dosen_pengajar_kelas_kuliah')
-                    ->select('id_dosen', 'id_prodi', 'sks_substansi_total')
+                $loadRows = DB::table('dosen_pengajar_kelas_kuliah')
+                    ->select('id_dosen', 'id_prodi')
+                    ->selectRaw('COALESCE(SUM(sks_substansi_total), 0) as total_sks')
                     ->whereIn('id_dosen', $chunk)
                     ->whereIn('id_semester', $semesters)
-                    ->cursor() as $row) {
+                    ->groupBy('id_dosen', 'id_prodi')
+                    ->get();
+
+                foreach ($loadRows as $row) {
                     $key = (string) $row->id_dosen;
                     $load[$key] ??= ['ps' => 0.0, 'lain' => 0.0];
-                    $load[$key][(string) $row->id_prodi === $prodiId ? 'ps' : 'lain'] += (float) $row->sks_substansi_total;
+                    $load[$key][(string) $row->id_prodi === $prodiId ? 'ps' : 'lain'] += (float) $row->total_sks;
                 }
             }
 
@@ -247,6 +255,26 @@ class SaptoEwmpDosenRepository
     }
 
     /**
+     * Daftar semester TS yang sudah memiliki data pengajaran (berlaku sama se-universitas).
+     *
+     * @param  list<string>  $semesters
+     * @return list<string>
+     */
+    private function presentSemesters(int $ts, array $semesters): array
+    {
+        return Cache::remember("sapto:ewmp-dosen:present-semesters:v1:{$ts}", $this->cacheTtl(), function () use ($semesters): array {
+            return DB::table('dosen_pengajar_kelas_kuliah')
+                ->whereIn('id_semester', $semesters)
+                ->distinct()
+                ->pluck('id_semester')
+                ->map(fn ($s): string => (string) $s)
+                ->sort()
+                ->values()
+                ->all();
+        });
+    }
+
+    /**
      * Jumlah kolom `nilai` BKD per id_sdm untuk tahun TS (4 digit pertama id_smt).
      * Hasil dibulatkan ke BKD_DESIMAL desimal, sehingga 1.7500000000000 -> 1.75
      * dan 0.3230 -> 0.323 (float tidak menyimpan nol di belakang koma).
@@ -256,17 +284,26 @@ class SaptoEwmpDosenRepository
      */
     private function bkdNilai(string $table, array $ids, int $ts): array
     {
+        if ($ids === []) {
+            return [];
+        }
+
         $hasil = [];
+        $smtPrefix = $ts.'%';
 
         foreach (array_chunk($ids, 500) as $chunk) {
-            foreach (DB::table($table)
-                ->select('id_sdm', 'nilai')
+            $rows = DB::table($table)
+                ->select('id_sdm')
+                ->selectRaw('COALESCE(SUM(nilai), 0) as total_nilai')
                 ->whereIn('id_sdm', $chunk)
-                ->whereRaw('substr(id_smt, 1, 4) = ?', [(string) $ts])
+                ->where('id_smt', 'like', $smtPrefix)
                 ->whereNotNull('nilai')
-                ->cursor() as $row) {
+                ->groupBy('id_sdm')
+                ->get();
+
+            foreach ($rows as $row) {
                 $key = (string) $row->id_sdm;
-                $hasil[$key] = ($hasil[$key] ?? 0.0) + (float) $row->nilai;
+                $hasil[$key] = ($hasil[$key] ?? 0.0) + (float) $row->total_nilai;
             }
         }
 

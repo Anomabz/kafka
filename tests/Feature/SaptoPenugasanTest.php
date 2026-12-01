@@ -190,17 +190,17 @@ class SaptoPenugasanTest extends TestCase
             ['id_mahasiswa' => 'M1', 'nama_mahasiswa' => 'Ali', 'id_negara' => 'MY'],
             ['id_mahasiswa' => 'M2', 'nama_mahasiswa' => 'Chen', 'id_negara' => 'MY'],
         ]);
-        DB::table('list_riwayat_pendidikan_mahasiswa')->insert([
-            ['id_mahasiswa' => 'M1', 'id_prodi' => 'P2', 'nim' => 'NIM-FASILKOM', 'nama_mahasiswa' => 'Ali', 'id_periode_masuk' => '20231', 'id_periode_keluar' => null],
-            ['id_mahasiswa' => 'M2', 'id_prodi' => 'P3', 'nim' => 'NIM-EKONOMI', 'nama_mahasiswa' => 'Chen', 'id_periode_masuk' => '20231', 'id_periode_keluar' => null],
+        DB::table('list_mahasiswa')->insert([
+            ['id_mahasiswa' => 'M1', 'id_prodi' => 'P2', 'nim' => 'NIM-FASILKOM', 'nama_mahasiswa' => 'Ali', 'id_periode' => '20231', 'id_periode_keluar' => null],
+            ['id_mahasiswa' => 'M2', 'id_prodi' => 'P3', 'nim' => 'NIM-EKONOMI', 'nama_mahasiswa' => 'Chen', 'id_periode' => '20231', 'id_periode_keluar' => null],
         ]);
         $this->penugasan('dekan', 'fakultas-ilmu-komputer');
         $this->penugasan('rektor', null, ['nip' => '1000001']);
 
-        $dekan = $this->sebagai(['sub' => '1', 'nomor_identitas' => '197801212008121003'])->getJson('/sapto/mahasiswa-asing/detail');
+        $dekan = $this->sebagai(['sub' => '1', 'nomor_identitas' => '197801212008121003'])->getJson('/sapto/mahasiswa-asing/detail?tahun=2024');
         $dekan->assertOk()->assertJsonPath('total_mahasiswa', 1)->assertJsonPath('data.0.nim', 'NIM-FASILKOM');
 
-        $this->sebagai(['sub' => '2', 'nomor_identitas' => '1000001'])->getJson('/sapto/mahasiswa-asing/detail')
+        $this->sebagai(['sub' => '2', 'nomor_identitas' => '1000001'])->getJson('/sapto/mahasiswa-asing/detail?tahun=2024')
             ->assertOk()->assertJsonPath('total_mahasiswa', 2);
     }
 

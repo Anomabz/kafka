@@ -1,10 +1,13 @@
 <?php
+
 namespace App\Services;
+
 use App\Services\Concerns\ResolvesDosenProfil;
 use App\Services\Concerns\ResolvesSaptoScope;
 use App\Services\Concerns\ResolvesSaptoTs;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+
 /**
  * Tabel 3.a.1) Dosen Tetap Perguruan Tinggi -- dosen tetap PT yang ditugaskan
  * di program studi yang diakreditasi.
@@ -45,19 +48,28 @@ class SaptoDosenTetapRepository
     public function __construct(
         private readonly SaptoProgramStudiRepository $client,
     ) {}
+
     public function summary(?int $ts, ?string $fakultasId, ?string $programStudiId): array
     {
         $programStudis = $this->client->programStudis();
         [$programStudi, $fakultas] = $this->validateScope($programStudis, $fakultasId, $programStudiId);
         $scopeProdiIds = $this->scopeProdiIds($programStudis, $fakultasId, $programStudiId);
+
         $ts ??= $this->ts();
         $programIndex = $programStudis->keyBy('id');
+
         $roster = $scopeProdiIds === [] ? [] : $this->roster($ts, $scopeProdiIds);
         $dosenIds = array_values(array_unique(array_map(fn (array $row): string => (string) $row['id_dosen'], $roster)));
-        $pendidikan = $this->pendidikanByDosen($dosenIds);
-        $jabatan = $this->jabatanAkademikByDosen($dosenIds, $ts);
-        $sertifikat = $this->sertifikatByDosen($dosenIds);
+
+        // Gunakan sub-cache profil seluruh dosen tetap pada TS agar panggilan
+        // per-prodi / dashboard tidak menembak ulang 3 tabel profil berkali-kali.
+        $profil = $this->cachedProfilDosen($ts, $dosenIds);
+        $pendidikan = $profil['pendidikan'];
+        $jabatan = $profil['jabatan'];
+        $sertifikat = $profil['sertifikat'];
+
         $mataKuliah = $scopeProdiIds === [] ? [] : $this->mataKuliahByDosen($ts, $dosenIds, $scopeProdiIds);
+
         $rows = collect($roster)
             ->map(function (array $row) use ($programIndex, $pendidikan, $jabatan, $sertifikat, $mataKuliah): array {
                 $program = $programIndex->get((string) $row['id_prodi']);
@@ -65,6 +77,7 @@ class SaptoDosenTetapRepository
                 $edu = $pendidikan[$dosenId] ?? ['magister' => null, 'doktor' => null, 'bidang_keahlian' => null];
                 $sert = $sertifikat[$dosenId] ?? ['pendidik' => null, 'kompetensi' => null];
                 $mk = $mataKuliah[$dosenId] ?? ['diakreditasi' => [], 'ps_lain' => []];
+
                 return [
                     'dosen_id' => $dosenId,
                     'nama_dosen' => (string) $row['nama_dosen'],
@@ -90,9 +103,11 @@ class SaptoDosenTetapRepository
             ->values()
             ->map(function (array $row, int $index): array {
                 $row['no'] = $index + 1;
+
                 return $row;
             })
             ->values();
+
         return [
             'table_code' => '3.a.1',
             'table_name' => 'Dosen Tetap Perguruan Tinggi',
@@ -100,10 +115,6 @@ class SaptoDosenTetapRepository
             'available_years' => $this->availableYears(),
             'fakultas' => $fakultas,
             'program_studi' => $programStudi,
-            // Kolom mengikuti format BAN-PT Tabel 3.a.1. Status penugasan
-            // (Homebase / Mengajar) hanya dipakai untuk urutan, tidak
-            // ditampilkan. Nama mata kuliah berasal dari aktivitas mengajar;
-            // kedua kolom kesesuaian tetap manual dan tidak dihitung otomatis.
             'columns' => [
                 ['key' => 'no', 'label' => 'No', 'align' => 'left'],
                 ['key' => 'nama_dosen', 'label' => 'Nama Dosen', 'align' => 'left'],
@@ -125,6 +136,43 @@ class SaptoDosenTetapRepository
             'source' => $this->sourcePayload(),
         ];
     }
+
+    /**
+     * Cache profil (pendidikan, jabatan, sertifikat) untuk seluruh dosen tetap
+     * pada TS dalam satu paket tingkat universitas.
+     *
+     * @param  array<int, string>  $requestedDosenIds
+     * @return array{pendidikan: array, jabatan: array, sertifikat: array}
+     */
+    private function cachedProfilDosen(int $ts, array $requestedDosenIds): array
+    {
+        if ($requestedDosenIds === []) {
+            return ['pendidikan' => [], 'jabatan' => [], 'sertifikat' => []];
+        }
+
+        $allDosenIds = array_keys($this->dosenTetapPt($ts));
+        $cacheKey = 'sapto:dosen-tetap:profil-all:v2:' . $ts . ':' . md5(json_encode($allDosenIds));
+
+        $allProfil = Cache::remember($cacheKey, $this->cacheTtl(), function () use ($allDosenIds, $ts): array {
+            return [
+                'pendidikan' => $this->pendidikanByDosen($allDosenIds),
+                'jabatan' => $this->jabatanAkademikByDosen($allDosenIds, $ts),
+                'sertifikat' => $this->sertifikatByDosen($allDosenIds),
+            ];
+        });
+
+        // Bila ada dosen di $requestedDosenIds yang belum tercakup (kasus tepi),
+        // ambil sisanya saja.
+        $missing = array_values(array_diff($requestedDosenIds, $allDosenIds));
+        if ($missing !== []) {
+            $allProfil['pendidikan'] += $this->pendidikanByDosen($missing);
+            $allProfil['jabatan'] += $this->jabatanAkademikByDosen($missing, $ts);
+            $allProfil['sertifikat'] += $this->sertifikatByDosen($missing);
+        }
+
+        return $allProfil;
+    }
+
     /**
      * Dosen tetap yang tampil di lingkup terpilih: homebase di lingkup itu,
      * atau homebase di luar lingkup tetapi mengajar kelas di lingkup itu pada
@@ -136,6 +184,7 @@ class SaptoDosenTetapRepository
     private function roster(int $ts, ?array $scopeProdiIds): array
     {
         $cacheKey = 'sapto:dosen-tetap:v3:'.md5(json_encode([$ts, $scopeProdiIds]));
+
         return Cache::remember($cacheKey, $this->cacheTtl(), function () use ($ts, $scopeProdiIds): array {
             $semua = $this->dosenTetapPt($ts);
 
@@ -164,6 +213,7 @@ class SaptoDosenTetapRepository
             return $result;
         });
     }
+
     /**
      * Seluruh dosen tetap PT pada TS, satu baris per dosen (homebase). Bila
      * seorang dosen punya lebih dari satu baris homebase, ambil id_prodi
@@ -174,6 +224,7 @@ class SaptoDosenTetapRepository
     private function dosenTetapPt(int $ts): array
     {
         return Cache::remember('sapto:dosen-tetap:semua:v1:'.$ts, $this->cacheTtl(), function () use ($ts): array {
+            $tsStr = (string) $ts;
             $query = DB::table('list_penugasan_dosen')
                 ->select(
                     'id_dosen',
@@ -187,16 +238,15 @@ class SaptoDosenTetapRepository
                 )
                 ->where('a_sp_homebase', '1')
                 ->whereIn('id_ikatan_kerja', ['A', 'B', 'F', 'H', 'I', 'N'])
-                ->whereRaw('substr(nama_tahun_ajaran,1,4) = ?', [(string) $ts])
-                // Beberapa baris homebase menunjuk ke unit non-akademik (biro,
-                // bukan program studi) — pegawai biro bukan dosen. Filter
-                // hanya id_prodi yang benar-benar terdaftar di program_studi.
+                ->where('nama_tahun_ajaran', 'like', $tsStr . '%')
+                ->whereRaw('substr(nama_tahun_ajaran,1,4) = ?', [$tsStr])
                 ->whereIn('id_prodi', function ($sub) {
                     $sub->select('id_prodi')
                         ->from('program_studi')
                         ->whereNotNull('nama_program_studi')
                         ->where('nama_program_studi', '<>', '');
                 });
+
             $byDosen = [];
             foreach ($query->cursor() as $row) {
                 $dosenId = (string) $row->id_dosen;
@@ -208,12 +258,16 @@ class SaptoDosenTetapRepository
                     $byDosen[$dosenId] = $row;
                 }
             }
+
             return array_map(fn (object $row): array => (array) $row, $byDosen);
         });
     }
+
     /**
      * id_dosen yang mengajar kelas di prodi-prodi lingkup pada TS (semester
      * ganjil atau genap; 4 digit awal id_semester = TS).
+     * Di-cache di tingkat universitas per TS agar 98 prodi tidak mengeksekusi
+     * ulang query ke tabel dosen_pengajar_kelas_kuliah (435rb baris).
      *
      * @param  array<int, string>  $scopeProdiIds
      * @return array<int, string>
@@ -224,22 +278,42 @@ class SaptoDosenTetapRepository
             return [];
         }
 
-        return DB::table('dosen_pengajar_kelas_kuliah')
-            ->whereRaw('left(id_semester,4) = ?', [(string) $ts])
-            ->whereIn('id_prodi', $scopeProdiIds)
-            ->whereNotNull('id_dosen')
-            ->where('id_dosen', '<>', '')
-            ->distinct()
-            ->pluck('id_dosen')
-            ->map(fn ($id): string => (string) $id)
-            ->values()
-            ->all();
+        $mapByProdi = Cache::remember('sapto:dosen-tetap:pengajar-map:v2:'.$ts, $this->cacheTtl(), function () use ($ts): array {
+            $tsStr = (string) $ts;
+            $rows = DB::table('dosen_pengajar_kelas_kuliah')
+                ->select('id_prodi', 'id_dosen')
+                ->where('id_semester', 'like', $tsStr . '%')
+                ->whereRaw('substr(id_semester,1,4) = ?', [$tsStr])
+                ->whereNotNull('id_prodi')
+                ->whereNotNull('id_dosen')
+                ->where('id_dosen', '<>', '')
+                ->distinct()
+                ->get();
+
+            $map = [];
+            foreach ($rows as $r) {
+                $map[(string) $r->id_prodi][(string) $r->id_dosen] = true;
+            }
+
+            return $map;
+        });
+
+        $dosenMap = [];
+        foreach ($scopeProdiIds as $prodiId) {
+            foreach ($mapByProdi[(string) $prodiId] ?? [] as $dosenId => $_) {
+                $dosenMap[(string) $dosenId] = true;
+            }
+        }
+
+        return array_keys($dosenMap);
     }
 
     /**
      * Daftar mata kuliah per dosen dari aktivitas_mengajar_dosen pada TS,
      * dipisahkan menurut prodi lingkup. Empat karakter awal id_periode
      * adalah tahun akademik (contoh 20251 = TS 2025).
+     * Di-cache tingkat universitas per TS agar 98 prodi tidak memindai
+     * tabel aktivitas_mengajar_dosen (444rb baris) berulang kali.
      *
      * @param  array<int, string>  $dosenIds
      * @param  array<int, string>|null  $scopeProdiIds
@@ -251,52 +325,63 @@ class SaptoDosenTetapRepository
             return [];
         }
 
-        $cacheKey = 'sapto:dosen-tetap:mk:v1:'.md5(json_encode([$ts, $scopeProdiIds, $dosenIds]));
+        // Ambil seluruh pasangan (id_dosen => [id_prodi => [nama_mk => nama_mk]]) pada TS (ter-cache 1x)
+        $allMkOnTs = Cache::remember('sapto:dosen-tetap:mk-raw-all:v2:'.$ts, $this->cacheTtl(), function () use ($ts): array {
+            $tsStr = (string) $ts;
+            $query = DB::table('aktivitas_mengajar_dosen')
+                ->select('id_dosen', 'id_prodi', 'nama_mata_kuliah')
+                ->where('id_periode', 'like', $tsStr . '%')
+                ->whereRaw('substr(id_periode,1,4) = ?', [$tsStr])
+                ->whereNotNull('id_dosen')
+                ->whereNotNull('nama_mata_kuliah')
+                ->where('nama_mata_kuliah', '<>', '')
+                ->distinct();
 
-        return Cache::remember($cacheKey, $this->cacheTtl(), function () use ($ts, $dosenIds, $scopeProdiIds): array {
-            // SQLite tidak menyediakan fungsi LEFT; SUBSTR memberi hasil
-            // yang sama untuk pengujian lokal. Database utama memakai LEFT.
-            $periodExpression = DB::connection()->getDriverName() === 'sqlite'
-                ? 'substr(id_periode,1,4)'
-                : 'left(id_periode,4)';
-
-            $rows = [];
-            foreach (array_chunk($dosenIds, 1000) as $chunk) {
-                $chunkQuery = DB::table('aktivitas_mengajar_dosen')
-                    ->select('id_dosen', 'id_prodi', 'nama_mata_kuliah')
-                    ->whereRaw("{$periodExpression} = ?", [(string) $ts])
-                    ->whereIn('id_dosen', $chunk)
-                    ->whereNotNull('id_dosen')
-                    ->whereNotNull('nama_mata_kuliah')
-                    ->where('nama_mata_kuliah', '<>', '')
-                    ->distinct();
-
-                foreach ($chunkQuery->get() as $row) {
-                    $dosenId = (string) $row->id_dosen;
-                    $namaMk = trim((string) $row->nama_mata_kuliah);
-                    if ($dosenId === '' || $namaMk === '') {
-                        continue;
-                    }
-
-                    $kelompok = $scopeProdiIds === null || in_array((string) $row->id_prodi, $scopeProdiIds, true)
-                        ? 'diakreditasi'
-                        : 'ps_lain';
-                    $rows[$dosenId][$kelompok][$namaMk] = $namaMk;
+            $map = [];
+            foreach ($query->cursor() as $row) {
+                $dId = (string) $row->id_dosen;
+                $namaMk = trim((string) $row->nama_mata_kuliah);
+                if ($dId === '' || $namaMk === '') {
+                    continue;
                 }
+                $pId = (string) ($row->id_prodi ?? '');
+                $map[$dId][$pId][$namaMk] = $namaMk;
             }
 
-            $result = [];
-            foreach ($rows as $dosenId => $groups) {
-                $result[$dosenId] = [];
-                foreach (['diakreditasi', 'ps_lain'] as $group) {
-                    $names = array_values($groups[$group] ?? []);
-                    sort($names, SORT_NATURAL | SORT_FLAG_CASE);
-                    $result[$dosenId][$group] = $names;
-                }
-            }
-
-            return $result;
+            return $map;
         });
+
+        $scopeFlip = $scopeProdiIds === null ? null : array_flip(array_map('strval', $scopeProdiIds));
+        $result = [];
+
+        foreach ($dosenIds as $dosenId) {
+            $dosenId = (string) $dosenId;
+            if (! isset($allMkOnTs[$dosenId])) {
+                continue;
+            }
+
+            $groups = ['diakreditasi' => [], 'ps_lain' => []];
+            foreach ($allMkOnTs[$dosenId] as $prodiId => $mkList) {
+                $kelompok = ($scopeFlip === null || isset($scopeFlip[(string) $prodiId]))
+                    ? 'diakreditasi'
+                    : 'ps_lain';
+                foreach ($mkList as $namaMk) {
+                    $groups[$kelompok][$namaMk] = $namaMk;
+                }
+            }
+
+            $diakreditasi = array_values($groups['diakreditasi']);
+            $psLain = array_values($groups['ps_lain']);
+            sort($diakreditasi, SORT_NATURAL | SORT_FLAG_CASE);
+            sort($psLain, SORT_NATURAL | SORT_FLAG_CASE);
+
+            $result[$dosenId] = [
+                'diakreditasi' => $diakreditasi,
+                'ps_lain' => $psLain,
+            ];
+        }
+
+        return $result;
     }
 
     private function jenisKelamin(string $jk): string
@@ -307,20 +392,16 @@ class SaptoDosenTetapRepository
             default => '-',
         };
     }
+
     /**
      * @param  array<int, array<string, mixed>>  $rows
      * @return array<int, array{label: string, value: int|float|string}>
      */
     private function metrics(array $rows, int $ts): array
     {
-        // Jenjang pendidikan tertinggi per dosen: punya riwayat doktor (S3/
-        // S3 Terapan/Sp-2) -> dihitung S3 saja meski juga punya S2; punya
-        // magister (S2/S2 Terapan/Sp-1) tanpa doktor -> S2. Dosen tanpa
-        // riwayat keduanya tidak masuk kartu manapun (selisih terhadap total
-        // = riwayat pendidikannya belum tercatat di sumber). Total mencakup
-        // dosen homebase + dosen dari prodi lain yang mengajar di PS.
         $s3 = count(array_filter($rows, fn (array $r): bool => $r['pendidikan_doktor'] !== null));
         $s2 = count(array_filter($rows, fn (array $r): bool => $r['pendidikan_doktor'] === null && $r['pendidikan_magister'] !== null));
+
         return [
             ['label' => 'Total dosen tetap', 'value' => count($rows)],
             ['label' => 'Pendidikan S2 (Magister)', 'value' => $s2],
@@ -328,6 +409,7 @@ class SaptoDosenTetapRepository
             ['label' => 'Tahun ajaran (TS)', 'value' => $ts],
         ];
     }
+
     /**
      * @return array<int, int>
      */
@@ -342,12 +424,14 @@ class SaptoDosenTetapRepository
                   and nama_tahun_ajaran <> ''
                 order by thn desc
             ");
+
             return array_values(array_filter(
                 array_map(fn (object $row): int => (int) $row->thn, $rows),
                 fn (int $year): bool => $year >= 2000 && $year <= 2100
             ));
         });
     }
+
     private function sourcePayload(): array
     {
         return [

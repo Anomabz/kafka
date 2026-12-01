@@ -22,55 +22,136 @@ trait CountsTracerLulusanPerProdi
             'wt_3' => 0,
         ]);
 
-        if (! Schema::hasTable('tracert_iku')) {
+        if ($years === [] || $prodiId === '' || ! Schema::hasTable('tracert_iku')) {
             return $empty;
         }
 
-        $cacheKey = "sapto:{$cacheNamespace}:tracer-nim:v1:".md5(json_encode([$prodiId, $years, $diplomaTiga]));
+        $normalizedYears = array_values(array_unique(array_map('intval', $years)));
+        sort($normalizedYears);
 
-        return Cache::remember($cacheKey, $this->cacheTtl(), function () use ($prodiId, $years, $empty, $diplomaTiga): array {
+        $cacheKey = "sapto:{$cacheNamespace}:tracer-nim:v2:".md5(json_encode([$prodiId, $normalizedYears, $diplomaTiga]));
+
+        return Cache::remember($cacheKey, $this->cacheTtl(), function () use ($prodiId, $normalizedYears, $empty, $diplomaTiga): array {
             $yearExpr = $this->graduationYearSql();
-            $graduates = DB::table('list_mahasiswa_lulus_do')
+            $yearStrings = array_map('strval', $normalizedYears);
+            $yearPlaceholders = implode(',', array_fill(0, count($yearStrings), '?'));
+
+            $gradRows = DB::table('list_mahasiswa_lulus_do')
                 ->select('nim', 'id_prodi')
                 ->selectRaw("{$yearExpr} as tahun_lulus")
                 ->where('nama_jenis_keluar', 'Lulus')
                 ->where('id_prodi', $prodiId)
-                ->whereIn(DB::raw($yearExpr), array_map('strval', $years))
-                ->groupBy('nim', 'id_prodi')
-                ->groupByRaw($yearExpr);
-
-            $wt1 = $diplomaTiga ? 't.masa_tunggu_bulan < 3' : 't.masa_tunggu_bulan < 6';
-            $wt2 = $diplomaTiga
-                ? 't.masa_tunggu_bulan >= 3 AND t.masa_tunggu_bulan <= 6'
-                : 't.masa_tunggu_bulan >= 6 AND t.masa_tunggu_bulan <= 18';
-            $wt3 = $diplomaTiga ? 't.masa_tunggu_bulan > 6' : 't.masa_tunggu_bulan > 18';
-            $latestTracer = DB::table('tracert_iku')
-                ->selectRaw('MAX(id) as id')
                 ->whereNotNull('nim')
-                ->groupByRaw('TRIM(nim)');
-
-            $rows = DB::query()
-                ->fromSub($graduates, 'l')
-                ->join('tracert_iku as t', function ($join): void {
-                    $join->whereRaw('TRIM(t.nim) = TRIM(l.nim)');
-                })
-                ->joinSub($latestTracer, 'lt', fn ($join) => $join->on('t.id', '=', 'lt.id'))
-                ->select('l.tahun_lulus')
-                ->selectRaw('COUNT(DISTINCT l.nim) as jumlah_terlacak')
-                ->selectRaw("COUNT(DISTINCT CASE WHEN {$wt1} THEN l.nim END) as wt_1")
-                ->selectRaw("COUNT(DISTINCT CASE WHEN {$wt2} THEN l.nim END) as wt_2")
-                ->selectRaw("COUNT(DISTINCT CASE WHEN {$wt3} THEN l.nim END) as wt_3")
-                ->groupBy('l.tahun_lulus')
+                ->where('nim', '<>', '')
+                ->whereRaw("{$yearExpr} IN ({$yearPlaceholders})", $yearStrings)
+                ->distinct()
                 ->get();
 
-            $result = $empty;
-            foreach ($rows as $row) {
-                $year = (int) $row->tahun_lulus;
-                if (isset($result[$year])) {
-                    foreach (['jumlah_terlacak', 'wt_1', 'wt_2', 'wt_3'] as $key) {
-                        $result[$year][$key] = (int) $row->{$key};
+            if ($gradRows->isEmpty()) {
+                return $empty;
+            }
+
+            // Petakan NIM ternormalisasi (tanpa spasi) ke daftar tahun lulus mahasiswa tersebut.
+            $yearsByNormNim = [];
+            $nimCandidates = [];
+            foreach ($gradRows as $g) {
+                $rawNim = (string) ($g->nim ?? '');
+                $normNim = trim($rawNim);
+                $year = (int) ($g->tahun_lulus ?? 0);
+                if ($normNim === '' || $year === 0 || ! isset($empty[$year])) {
+                    continue;
+                }
+
+                if ($rawNim !== '') {
+                    $nimCandidates[$rawNim] = true;
+                }
+                $nimCandidates[$normNim] = true;
+                $yearsByNormNim[$normNim][$year] = true;
+            }
+
+            $nimList = array_keys($nimCandidates);
+            if ($nimList === []) {
+                return $empty;
+            }
+
+            // Ambil ID baris tracer terakhir per NIM khusus untuk kandidat NIM prodi & tahun ini.
+            $latestIdsByNormNim = [];
+            foreach (array_chunk($nimList, 1000) as $chunk) {
+                $rows = DB::table('tracert_iku')
+                    ->selectRaw('MAX(id) as id, TRIM(nim) as norm_nim')
+                    ->whereNotNull('nim')
+                    ->where('nim', '<>', '')
+                    ->whereIn('nim', $chunk)
+                    ->groupByRaw('TRIM(nim)')
+                    ->get();
+
+                foreach ($rows as $r) {
+                    $normNim = (string) ($r->norm_nim ?? '');
+                    $id = (int) ($r->id ?? 0);
+                    if ($normNim !== '' && $id > 0) {
+                        $latestIdsByNormNim[$normNim] = max($latestIdsByNormNim[$normNim] ?? 0, $id);
                     }
                 }
+            }
+
+            if ($latestIdsByNormNim === []) {
+                return $empty;
+            }
+
+            $tracerByNormNim = [];
+            foreach (array_chunk(array_values(array_unique(array_values($latestIdsByNormNim))), 1000) as $idChunk) {
+                $tRows = DB::table('tracert_iku')
+                    ->select(['id', 'nim', 'masa_tunggu_bulan'])
+                    ->whereIn('id', $idChunk)
+                    ->get();
+
+                foreach ($tRows as $t) {
+                    $normNim = trim((string) ($t->nim ?? ''));
+                    if ($normNim !== '' && ($latestIdsByNormNim[$normNim] ?? 0) === (int) $t->id) {
+                        $tracerByNormNim[$normNim] = is_numeric($t->masa_tunggu_bulan)
+                            ? (float) $t->masa_tunggu_bulan
+                            : null;
+                    }
+                }
+            }
+
+            $distinctNimsByYear = [];
+            foreach ($tracerByNormNim as $normNim => $wt) {
+                foreach (array_keys($yearsByNormNim[$normNim] ?? []) as $year) {
+                    $distinctNimsByYear[$year]['terlacak'][$normNim] = true;
+
+                    if ($wt === null) {
+                        continue;
+                    }
+
+                    if ($diplomaTiga) {
+                        if ($wt < 3) {
+                            $distinctNimsByYear[$year]['wt_1'][$normNim] = true;
+                        } elseif ($wt <= 6) {
+                            $distinctNimsByYear[$year]['wt_2'][$normNim] = true;
+                        } else {
+                            $distinctNimsByYear[$year]['wt_3'][$normNim] = true;
+                        }
+                    } else {
+                        if ($wt < 6) {
+                            $distinctNimsByYear[$year]['wt_1'][$normNim] = true;
+                        } elseif ($wt <= 18) {
+                            $distinctNimsByYear[$year]['wt_2'][$normNim] = true;
+                        } else {
+                            $distinctNimsByYear[$year]['wt_3'][$normNim] = true;
+                        }
+                    }
+                }
+            }
+
+            $result = $empty;
+            foreach (array_keys($empty) as $year) {
+                $result[$year] = [
+                    'jumlah_terlacak' => count($distinctNimsByYear[$year]['terlacak'] ?? []),
+                    'wt_1' => count($distinctNimsByYear[$year]['wt_1'] ?? []),
+                    'wt_2' => count($distinctNimsByYear[$year]['wt_2'] ?? []),
+                    'wt_3' => count($distinctNimsByYear[$year]['wt_3'] ?? []),
+                ];
             }
 
             return $result;

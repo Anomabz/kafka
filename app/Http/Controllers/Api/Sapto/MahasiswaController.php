@@ -78,13 +78,13 @@ class MahasiswaController extends SaptoTableController
                     ROW_NUMBER() OVER (
                         PARTITION BY lm.id_mahasiswa
                         ORDER BY
-                            CAST(lm.id_periode AS UNSIGNED) DESC
+                            CAST(lm.id_periode AS SIGNED) DESC
                     ) AS rn
                 FROM list_mahasiswa lm
                 WHERE
                     lm.id_periode IS NOT NULL
                     AND TRIM(lm.id_periode) <> ''
-                    AND LEFT(lm.id_periode, 4) <= ?
+                    AND SUBSTRING(lm.id_periode, 1, 4) <= ?
             ) x
             LEFT JOIN program_studi ps
                 ON ps.id_prodi = x.id_prodi
@@ -97,7 +97,7 @@ class MahasiswaController extends SaptoTableController
                 AND (
                     x.id_periode_keluar IS NULL
                     OR TRIM(x.id_periode_keluar) = ''
-                    OR LEFT(x.id_periode_keluar, 4) > ?
+                    OR SUBSTRING(x.id_periode_keluar, 1, 4) > ?
                 )
                 AND n.id_negara IS NOT NULL
                 AND n.id_negara <> 'ID'

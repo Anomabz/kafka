@@ -12,27 +12,23 @@ use Illuminate\Support\Facades\DB;
  *
  * Mengikuti scope filter: universitas (tanpa filter), fakultas (semua prodi
  * di fakultas itu), atau satu program studi -- LKPS 2.a diisi per prodi.
- * Baris = tahun akademik TS-4..TS. Semua jumlah berasal dari list_mahasiswa,
- * memakai COUNT(DISTINCT id_registrasi_mahasiswa) dan tahun LEFT(id_periode, 4)
- * (semester ganjil dan genap digabung). Kategori reguler/transfer ditentukan
- * dari satu label jenis daftar per registrasi, agar riwayat ganda tidak
- * menggandakan hitungan.
+ * Baris = tahun akademik TS-4..TS.
  *
  * Definisi yang digunakan:
- * - Pendaftar: dikosongkan/0 karena data calon pendaftar PMB belum tersedia
- *   pada sumber data lokal yang digunakan repository ini.
- * - Mahasiswa baru: semua registrasi pada angkatan tersebut, apa pun statusnya,
+ * - Daya tampung: jumlah daya_tampung pada tabel daya_tampungs (jalur_ujian_id 1..3).
+ * - Pendaftar: jumlah peminat pada tabel peminats (jalur_ujian_id 1..3).
+ * - Mahasiswa baru: semua registrasi pada angkatan tersebut di list_mahasiswa,
  *   ditampilkan terpisah sebagai reguler (Peserta Didik Baru) dan transfer
  *   (jenis daftar lainnya).
  * - Lulus: sama dengan jumlah mahasiswa baru.
  * - Mahasiswa aktif: registrasi angkatan tersebut dengan status AKTIF.
- *
- * Pendaftar dan daya tampung belum memiliki sumber data.
  */
 class SaptoSeleksiMahasiswaRepository
 {
     use ResolvesSaptoScope;
     use ResolvesSaptoTs;
+
+    private const JALUR_UJIAN_IDS = [1, 2, 3];
 
     private const COLUMNS = [
         ['key' => 'no', 'label' => 'No', 'align' => 'left'],
@@ -65,6 +61,7 @@ class SaptoSeleksiMahasiswaRepository
             : $this->loadData($years, $scopeProdiIds);
 
         $totals = [
+            'daya_tampung' => 0,
             'calon_pendaftar' => 0,
             'calon_lulus' => 0,
             'mahasiswa_baru' => 0,
@@ -82,7 +79,6 @@ class SaptoSeleksiMahasiswaRepository
             $row['no'] = $i + 1;
             $row['tahun_akademik'] = (string) $year . '/' . ($year + 1);
             $row['detail_year'] = $year;
-            $row['daya_tampung'] = null;
             $rows[] = $row;
 
             foreach (array_keys($totals) as $key) {
@@ -93,7 +89,7 @@ class SaptoSeleksiMahasiswaRepository
         $rows[] = [
             'no' => null,
             'tahun_akademik' => 'Jumlah',
-            'daya_tampung' => null,
+            'daya_tampung' => $totals['daya_tampung'],
             'calon_pendaftar' => $totals['calon_pendaftar'],
             'calon_lulus' => $totals['calon_lulus'],
             'baru_reguler' => $totals['baru_reguler'],
@@ -115,7 +111,7 @@ class SaptoSeleksiMahasiswaRepository
             'columns' => self::COLUMNS,
             'rows' => $rows,
             'metrics' => [
-                ['label' => 'Total pendaftar (TS-4..TS)', 'value' => 0],
+                ['label' => 'Total pendaftar (TS-4..TS)', 'value' => $totals['calon_pendaftar']],
                 ['label' => 'Total lulus seleksi (TS-4..TS)', 'value' => $totals['calon_lulus']],
                 ['label' => 'Total mahasiswa baru (TS-4..TS)', 'value' => $totals['mahasiswa_baru']],
                 ['label' => 'Total mahasiswa aktif (TS)', 'value' => $aktifTotal],
@@ -123,8 +119,8 @@ class SaptoSeleksiMahasiswaRepository
             ],
             'notice' => $this->buildNotice($data, $years),
             'source' => [
-                'name' => 'list_mahasiswa + jenis daftar registrasi',
-                'partial' => true,
+                'name' => 'list_mahasiswa + peminats + daya_tampungs + jenis daftar registrasi',
+                'partial' => false,
             ],
         ];
     }
@@ -139,8 +135,58 @@ class SaptoSeleksiMahasiswaRepository
             return ['data' => [], 'pagination' => ['total' => 0, 'page' => $page, 'per_page' => $perPage, 'last_page' => 1]];
         }
 
-        // jenis_daftar hanya dipakai sebagai atribut rincian. Agregasi per
-        // registrasi mencegah riwayat ganda menggandakan baris mahasiswa.
+        $startPeriode = (string) $year;
+        $endPeriode = (string) ($year + 1);
+
+        // Jalur cepat: jika tidak memfilter jenisDaftar, paginate list_mahasiswa dulu
+        // lalu ambil jenis_daftar hanya untuk id_registrasi_mahasiswa pada halaman aktif.
+        if ($jenisDaftar !== 'reguler' && $jenisDaftar !== 'transfer') {
+            $base = DB::table('list_mahasiswa as lm')
+                ->whereNotNull('lm.id_registrasi_mahasiswa')
+                ->where('lm.id_registrasi_mahasiswa', '<>', '')
+                ->where('lm.id_periode', '>=', $startPeriode)
+                ->where('lm.id_periode', '<', $endPeriode);
+
+            if ($scope !== null) {
+                $base->whereIn('lm.id_prodi', $scope);
+            }
+            if ($category === 'mahasiswa_aktif') {
+                $base->whereRaw("UPPER(TRIM(lm.nama_status_mahasiswa)) = 'AKTIF'");
+            }
+
+            $total = (int) (clone $base)->distinct()->count('lm.id_registrasi_mahasiswa');
+            $rows = $base
+                ->selectRaw('lm.id_registrasi_mahasiswa, MAX(lm.nim) as nim, MAX(lm.nama_mahasiswa) as nama, MAX(lm.nama_program_studi) as program_studi, MAX(lm.id_periode) as periode, MAX(lm.nama_status_mahasiswa) as status')
+                ->groupBy('lm.id_registrasi_mahasiswa')
+                ->orderBy('nama')
+                ->forPage($page, $perPage)
+                ->get();
+
+            $regIds = $rows->pluck('id_registrasi_mahasiswa')->all();
+            $jenisMap = $regIds === []
+                ? []
+                : DB::table('list_riwayat_pendidikan_mahasiswa')
+                    ->selectRaw('id_registrasi_mahasiswa, MAX(nama_jenis_daftar) as jenis_daftar')
+                    ->whereIn('id_registrasi_mahasiswa', $regIds)
+                    ->groupBy('id_registrasi_mahasiswa')
+                    ->pluck('jenis_daftar', 'id_registrasi_mahasiswa')
+                    ->all();
+
+            $items = $rows->map(function ($row) use ($category, $jenisMap): array {
+                return [
+                    'nim' => (string) ($row->nim ?? ''),
+                    'nama' => (string) ($row->nama ?? ''),
+                    'program_studi' => (string) ($row->program_studi ?? ''),
+                    'periode' => (string) ($row->periode ?? ''),
+                    'jenis_daftar' => (string) ($jenisMap[$row->id_registrasi_mahasiswa] ?? ''),
+                    'status' => (string) ($row->status ?? ($category === 'calon_lulus' ? 'Lulus seleksi' : '-')),
+                ];
+            })->all();
+
+            return ['data' => $items, 'pagination' => ['total' => $total, 'page' => $page, 'per_page' => $perPage, 'last_page' => max(1, (int) ceil($total / $perPage))]];
+        }
+
+        // Jika difilter reguler/transfer, batasi subquery rpd agar hanya mengecek registrasi di scope/tahun ini.
         $jenisDaftarSubquery = DB::table('list_riwayat_pendidikan_mahasiswa')
             ->select('id_registrasi_mahasiswa')
             ->selectRaw('MAX(nama_jenis_daftar) as jenis_daftar')
@@ -151,8 +197,10 @@ class SaptoSeleksiMahasiswaRepository
             ->selectRaw('lm.id_registrasi_mahasiswa, MAX(lm.nim) as nim, MAX(lm.nama_mahasiswa) as nama, MAX(lm.nama_program_studi) as program_studi, MAX(lm.id_periode) as periode, MAX(lm.nama_status_mahasiswa) as status, MAX(rpd.jenis_daftar) as jenis_daftar')
             ->whereNotNull('lm.id_registrasi_mahasiswa')
             ->where('lm.id_registrasi_mahasiswa', '<>', '')
-            ->whereRaw('LEFT(lm.id_periode, 4) = ?', [(string) $year])
+            ->where('lm.id_periode', '>=', $startPeriode)
+            ->where('lm.id_periode', '<', $endPeriode)
             ->groupBy('lm.id_registrasi_mahasiswa');
+
         if ($scope !== null) {
             $query->whereIn('lm.id_prodi', $scope);
         }
@@ -164,17 +212,17 @@ class SaptoSeleksiMahasiswaRepository
                 $builder->whereNull('rpd.jenis_daftar')
                     ->orWhereRaw("UPPER(TRIM(rpd.jenis_daftar)) = 'PESERTA DIDIK BARU'");
             });
-        } elseif ($jenisDaftar === 'transfer') {
+        } else {
             $query->whereNotNull('rpd.jenis_daftar')
                 ->whereRaw("UPPER(TRIM(rpd.jenis_daftar)) <> 'PESERTA DIDIK BARU'");
         }
-        $baseQuery = $query->distinct();
 
-        $total = DB::query()->fromSub((clone $baseQuery)->reorder(), 'detail_rows')->count();
-        $items = $baseQuery->orderBy('nama')->forPage($page, $perPage)->get()
-            ->map(function ($row) use ($year, $category): array {
+        $total = DB::query()->fromSub((clone $query)->reorder(), 'detail_rows')->count();
+        $items = $query->orderBy('nama')->forPage($page, $perPage)->get()
+            ->map(function ($row) use ($category): array {
                 return [
-                    'nim' => (string) ($row->nim ?? ''), 'nama' => (string) ($row->nama ?? ''),
+                    'nim' => (string) ($row->nim ?? ''),
+                    'nama' => (string) ($row->nama ?? ''),
                     'program_studi' => (string) ($row->program_studi ?? ''),
                     'periode' => (string) ($row->periode ?? ''),
                     'jenis_daftar' => (string) ($row->jenis_daftar ?? ''),
@@ -186,30 +234,58 @@ class SaptoSeleksiMahasiswaRepository
     }
 
     /**
+     * Agregasi dari sub-cache tingkat universitas (per tahun & id_prodi)
+     * sehingga perpindahan filter Fakultas/Prodi tidak mengulang query SQL.
+     *
      * @param  array<int, int>  $years
      * @param  array<int, string>|null  $scopeProdiIds  null = seluruh universitas
-     * @return array<int, array{calon_pendaftar: int, calon_lulus: int, mahasiswa_baru: int, mahasiswa_aktif: int}>
+     * @return array<int, array{daya_tampung: int, calon_pendaftar: int, calon_lulus: int, mahasiswa_baru: int, mahasiswa_aktif: int, baru_reguler: int, baru_transfer: int, aktif_reguler: int, aktif_transfer: int}>
      */
     private function loadData(array $years, ?array $scopeProdiIds): array
     {
-        $cacheKey = 'sapto:seleksi-mahasiswa:v10:' . md5(json_encode([$years, $scopeProdiIds]));
+        $allProdi = $this->loadAllProdiData($years);
+        $scopeSet = $scopeProdiIds === null ? null : array_flip($scopeProdiIds);
 
-        return Cache::remember($cacheKey, $this->cacheTtl(), function () use ($years, $scopeProdiIds): array {
-            $yearBindings = array_map(fn (int $y): string => (string) $y, $years);
-            $yearPlaceholders = implode(',', array_fill(0, count($years), '?'));
-            $data = [];
+        $data = [];
+        foreach ($years as $year) {
+            $agg = $this->emptyRow($year);
 
-            foreach ($years as $year) {
-                $data[$year] = $this->emptyRow($year);
+            foreach ($allProdi[$year] ?? [] as $prodiId => $metrics) {
+                if ($scopeSet !== null && ! isset($scopeSet[$prodiId])) {
+                    continue;
+                }
+
+                foreach ($metrics as $key => $val) {
+                    $agg[$key] += $val;
+                }
             }
 
-            $scopeSql = $scopeProdiIds === null
-                ? ''
-                : 'AND lm.id_prodi IN (' . implode(',', array_fill(0, count($scopeProdiIds), '?')) . ')';
-            $scopeBindings = $scopeProdiIds ?? [];
+            $data[$year] = $agg;
+        }
+
+        return $data;
+    }
+
+    /**
+     * Query 1 kali untuk seluruh universitas (per tahun & id_prodi), lalu di-cache.
+     *
+     * @param  array<int, int>  $years
+     * @return array<int, array<string, array{daya_tampung: int, calon_pendaftar: int, calon_lulus: int, mahasiswa_baru: int, mahasiswa_aktif: int, baru_reguler: int, baru_transfer: int, aktif_reguler: int, aktif_transfer: int}>>
+     */
+    private function loadAllProdiData(array $years): array
+    {
+        $cacheKey = 'sapto:seleksi-mahasiswa:all-prodi:v12:' . implode('-', $years);
+
+        return Cache::remember($cacheKey, $this->cacheTtl(), function () use ($years): array {
+            $minYear = (string) min($years);
+            $maxYearNext = (string) (max($years) + 1);
+            $yearSet = array_flip($years);
+            $byYearProdi = [];
+
             $sql = "
                 SELECT
                     LEFT(lm.id_periode, 4) AS tahun,
+                    COALESCE(lm.id_prodi, '') AS id_prodi,
                     COUNT(DISTINCT lm.id_registrasi_mahasiswa) AS mahasiswa_baru,
                     COUNT(DISTINCT CASE
                         WHEN rpd.jenis_daftar IS NULL OR UPPER(TRIM(rpd.jenis_daftar)) = 'PESERTA DIDIK BARU'
@@ -234,34 +310,68 @@ class SaptoSeleksiMahasiswaRepository
                     FROM list_riwayat_pendidikan_mahasiswa
                     GROUP BY id_registrasi_mahasiswa
                 ) rpd ON rpd.id_registrasi_mahasiswa = lm.id_registrasi_mahasiswa
-                WHERE lm.id_periode IS NOT NULL
-                  AND lm.id_periode <> ''
+                WHERE lm.id_periode >= ?
+                  AND lm.id_periode < ?
                   AND lm.id_registrasi_mahasiswa IS NOT NULL
                   AND lm.id_registrasi_mahasiswa <> ''
-                  AND LEFT(lm.id_periode, 4) IN ({$yearPlaceholders})
-                  {$scopeSql}
-                GROUP BY LEFT(lm.id_periode, 4)
+                GROUP BY LEFT(lm.id_periode, 4), COALESCE(lm.id_prodi, '')
             ";
 
-            foreach (DB::select($sql, [...$yearBindings, ...$scopeBindings]) as $row) {
+            foreach (DB::select($sql, [$minYear, $maxYearNext]) as $row) {
                 $year = (int) $row->tahun;
-                $data[$year] ??= $this->emptyRow($year);
-                $data[$year]['mahasiswa_baru'] = (int) $row->mahasiswa_baru;
-                $data[$year]['calon_lulus'] = (int) $row->mahasiswa_baru;
-                $data[$year]['mahasiswa_aktif'] = (int) $row->mahasiswa_aktif;
-                $data[$year]['baru_reguler'] = (int) $row->baru_reguler;
-                $data[$year]['baru_transfer'] = (int) $row->baru_transfer;
-                $data[$year]['aktif_reguler'] = (int) $row->aktif_reguler;
-                $data[$year]['aktif_transfer'] = (int) $row->aktif_transfer;
+                if (! isset($yearSet[$year])) {
+                    continue;
+                }
+
+                $prodiId = (string) $row->id_prodi;
+                $byYearProdi[$year][$prodiId] ??= $this->emptyRow($year);
+                $byYearProdi[$year][$prodiId]['mahasiswa_baru'] = (int) $row->mahasiswa_baru;
+                $byYearProdi[$year][$prodiId]['calon_lulus'] = (int) $row->mahasiswa_baru;
+                $byYearProdi[$year][$prodiId]['mahasiswa_aktif'] = (int) $row->mahasiswa_aktif;
+                $byYearProdi[$year][$prodiId]['baru_reguler'] = (int) $row->baru_reguler;
+                $byYearProdi[$year][$prodiId]['baru_transfer'] = (int) $row->baru_transfer;
+                $byYearProdi[$year][$prodiId]['aktif_reguler'] = (int) $row->aktif_reguler;
+                $byYearProdi[$year][$prodiId]['aktif_transfer'] = (int) $row->aktif_transfer;
             }
 
-            return $data;
+            // Total peminat per tahun & prodi (jalur_ujian_id 1..3)
+            $peminatRows = DB::table('peminats')
+                ->selectRaw("tahun, COALESCE(id_prodi, '') AS id_prodi, COALESCE(SUM(peminat), 0) AS total")
+                ->whereIn('jalur_ujian_id', self::JALUR_UJIAN_IDS)
+                ->whereIn('tahun', $years)
+                ->groupBy('tahun', 'id_prodi')
+                ->get();
+
+            foreach ($peminatRows as $row) {
+                $year = (int) $row->tahun;
+                $prodiId = (string) $row->id_prodi;
+                $byYearProdi[$year][$prodiId] ??= $this->emptyRow($year);
+                $byYearProdi[$year][$prodiId]['calon_pendaftar'] += (int) $row->total;
+            }
+
+            // Total daya tampung per tahun & prodi (jalur_ujian_id 1..3)
+            $dayaTampungRows = DB::table('daya_tampungs')
+                ->selectRaw("tahun, COALESCE(id_prodi, '') AS id_prodi, COALESCE(SUM(daya_tampung), 0) AS total")
+                ->whereIn('jalur_ujian_id', self::JALUR_UJIAN_IDS)
+                ->whereIn('tahun', $years)
+                ->groupBy('tahun', 'id_prodi')
+                ->get();
+
+            foreach ($dayaTampungRows as $row) {
+                $year = (int) $row->tahun;
+                $prodiId = (string) $row->id_prodi;
+                $byYearProdi[$year][$prodiId] ??= $this->emptyRow($year);
+                $byYearProdi[$year][$prodiId]['daya_tampung'] += (int) $row->total;
+            }
+
+            return $byYearProdi;
         });
     }
 
     private function emptyRow(int $year): array
     {
         return [
+            'daya_tampung' => 0,
             'calon_pendaftar' => 0,
             'calon_lulus' => 0,
             'mahasiswa_baru' => 0,
@@ -278,16 +388,18 @@ class SaptoSeleksiMahasiswaRepository
         $populatedYears = count(array_filter(
             $years,
             fn (int $y): bool =>
-                ($data[$y]['calon_lulus'] ?? 0) > 0
+                ($data[$y]['daya_tampung'] ?? 0) > 0
+                || ($data[$y]['calon_pendaftar'] ?? 0) > 0
+                || ($data[$y]['calon_lulus'] ?? 0) > 0
                 || ($data[$y]['mahasiswa_baru'] ?? 0) > 0
                 || ($data[$y]['mahasiswa_aktif'] ?? 0) > 0
         ));
 
         if ($populatedYears === 0) {
-            return 'Data mahasiswa baru/aktif belum tersedia untuk lingkup ini. Pendaftar dikosongkan karena data calon mahasiswa PMB belum tersedia pada sumber lokal.';
+            return 'Data seleksi mahasiswa baru belum tersedia untuk lingkup ini.';
         }
 
-        $catatan = 'Pendaftar dikosongkan karena data calon mahasiswa PMB belum tersedia. Lulus dan mahasiswa baru dihitung per registrasi pada list_mahasiswa; kategori reguler/transfer mengikuti jenis daftar registrasi. Mahasiswa aktif adalah registrasi pada angkatan tersebut dengan status AKTIF.';
+        $catatan = 'Daya tampung dan pendaftar dijumlahkan dari jalur ujian 1–3 pada tabel daya_tampungs dan peminats. Lulus dan mahasiswa baru dihitung per registrasi pada list_mahasiswa; kategori reguler/transfer mengikuti jenis daftar registrasi. Mahasiswa aktif adalah registrasi pada angkatan tersebut dengan status AKTIF.';
 
         if ($populatedYears < count($years)) {
             return "{$populatedYears} dari " . count($years) . ' tahun akademik memiliki data. ' . $catatan;

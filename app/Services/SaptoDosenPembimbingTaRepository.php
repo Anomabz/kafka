@@ -74,38 +74,11 @@ class SaptoDosenPembimbingTaRepository
 
         $programStudis = $this->client->programStudis();
 
-        $programStudi = $programStudiId === null
-            ? null
-            : $this->programStudiById($programStudiId, $programStudis);
-
-        $fakultas = $fakultasId === null
-            ? null
-            : $this->fakultasById($fakultasId, $programStudis);
-
-        if ($programStudiId !== null && $programStudi === null) {
-            throw new HttpException(
-                400,
-                'Program studi tidak ditemukan.'
-            );
-        }
-
-        if ($fakultasId !== null && $fakultas === null) {
-            throw new HttpException(
-                400,
-                'Fakultas tidak ditemukan.'
-            );
-        }
-
-        if (
-            $programStudi !== null
-            && $fakultasId !== null
-            && (string) $programStudi['fakultas_id'] !== $fakultasId
-        ) {
-            throw new HttpException(
-                400,
-                'Program studi tidak berada dalam fakultas yang dipilih.'
-            );
-        }
+        [$programStudi, $fakultas] = $this->resolveScopeEntities(
+            $programStudis,
+            $fakultasId,
+            $programStudiId
+        );
 
         /**
          * Scope PS yang dipilih.
@@ -130,7 +103,6 @@ class SaptoDosenPembimbingTaRepository
 
         $rows = collect($aggregate)
             ->map(function (array $row): array {
-
                 $psDiakreditasi = [
                     'ts_2' => (int) $row['match_ts_2'],
                     'ts_1' => (int) $row['match_ts_1'],
@@ -167,6 +139,9 @@ class SaptoDosenPembimbingTaRepository
                     2
                 );
 
+                $nidn = $row['nidn'] !== null ? trim((string) $row['nidn']) : '';
+                $nuptk = $row['nuptk'] !== null ? trim((string) $row['nuptk']) : '';
+
                 return [
                     'dosen_id' => (string) $row['dosen_id'],
 
@@ -174,26 +149,17 @@ class SaptoDosenPembimbingTaRepository
 
                     // ✓ = dosen homebase di scope (DTPS); kosong = dosen
                     // PS lain / tidak tetap yang membimbing mahasiswa PS.
-                    'dtps' => !empty($row['dtps']) ? '✓' : '',
+                    'dtps' => ! empty($row['dtps']) ? '✓' : '',
 
-                    'nidn' => $row['nidn'] !== null
-                        ? (string) $row['nidn']
-                        : null,
+                    'nidn' => $nidn !== '' ? $nidn : null,
 
                     'nidk' => null,
 
                     'nip' => null,
 
-                    'identifier' =>
-                        $row['nidn'] !== null
-                        && $row['nidn'] !== ''
-                            ? (string) $row['nidn']
-                            : (
-                                $row['nuptk'] !== null
-                                && $row['nuptk'] !== ''
-                                    ? (string) $row['nuptk']
-                                    : null
-                            ),
+                    'identifier' => $nidn !== ''
+                        ? $nidn
+                        : ($nuptk !== '' ? $nuptk : null),
 
                     'ps_diakreditasi' => $psDiakreditasi,
 
@@ -209,7 +175,6 @@ class SaptoDosenPembimbingTaRepository
             ])
             ->values()
             ->map(function (array $row, int $index): array {
-
                 $row['no'] = $index + 1;
 
                 return $row;
@@ -260,46 +225,13 @@ class SaptoDosenPembimbingTaRepository
 
         $programStudis = $this->client->programStudis();
 
-        $programStudi = $programStudiId === null
-            ? null
-            : $this->programStudiById(
-                $programStudiId,
-                $programStudis
-            );
+        $this->resolveScopeEntities(
+            $programStudis,
+            $fakultasId,
+            $programStudiId
+        );
 
-        $fakultas = $fakultasId === null
-            ? null
-            : $this->fakultasById(
-                $fakultasId,
-                $programStudis
-            );
-
-        if ($programStudiId !== null && $programStudi === null) {
-            throw new HttpException(
-                400,
-                'Program studi tidak ditemukan.'
-            );
-        }
-
-        if ($fakultasId !== null && $fakultas === null) {
-            throw new HttpException(
-                400,
-                'Fakultas tidak ditemukan.'
-            );
-        }
-
-        if (
-            $programStudi !== null
-            && $fakultasId !== null
-            && (string) $programStudi['fakultas_id'] !== $fakultasId
-        ) {
-            throw new HttpException(
-                400,
-                'Program studi tidak berada dalam fakultas yang dipilih.'
-            );
-        }
-
-        if (!array_key_exists($yearKey, $years)) {
+        if (! array_key_exists($yearKey, $years)) {
             throw new HttpException(
                 400,
                 'Tahun tidak valid.'
@@ -320,9 +252,11 @@ class SaptoDosenPembimbingTaRepository
          * ========================================================
          * HOMEBASE DOSEN PADA TAHUN DETAIL
          * ========================================================
+         * Menggunakan keseluruhan tahun ($years) agar berbagi
+         * cache yang sama dengan summaryAggregate().
          */
         $homebaseMap = $this->homebaseMap(
-            [$year]
+            array_values($years)
         );
 
         $dosenHomebase = $homebaseMap[$dosenId][$year] ?? [];
@@ -347,145 +281,140 @@ class SaptoDosenPembimbingTaRepository
             fn (object $row): bool => in_array((string) $row->id_prodi, $scopeProdiIds, true)
         );
 
-        if ($scopeProdiIds !== null && !$homebaseInScope && !$membimbingDiScope) {
-
-                /**
-                 * Dosen tidak terkait scope yang dipilih.
-                 */
-                $items = collect();
-
-            } else {
-
-                /**
-                 * Satu mahasiswa dapat mempunyai beberapa record
-                 * bimbingan pada tahun yang sama.
-                 *
-                 * Kita kelompokkan berdasarkan mahasiswa.
-                 */
-                $items = collect($rows)
-                    ->groupBy(
-                        fn (object $row): string =>
-                            (string) (
-                                $row->id_registrasi_mahasiswa
-                                ?: $row->id_bimbing_mahasiswa
-                            )
-                    )
-                    ->map(
-                        function (
-                            Collection $studentRows
-                        ) use (
-                            $dosenHomebase,
-                            $scopeProdiIds
-                        ): array {
-
-                            /**
-                             * Klasifikasi sama dengan summary
-                             * (isPsDiakreditasi): prodi terpilih bila
-                             * satu prodi, homebase dosen bila
-                             * fakultas/universitas.
-                             */
-                            $cocok = fn (object $row): bool =>
-                                $this->isPsDiakreditasi(
-                                    (string) $row->id_prodi,
-                                    $dosenHomebase,
-                                    $scopeProdiIds
-                                );
-
-                            $inScope = $studentRows->contains($cocok);
-
-                            /**
-                             * Utamakan baris yang masuk PS yang
-                             * Diakreditasi jika ada.
-                             */
-                            $representative =
-                                $studentRows->first($cocok)
-                                ?? $studentRows->first();
-
-                            return [
-                                'in_scope' => $inScope,
-                                'row' => $representative,
-                            ];
-                        }
-                    )
-                    ->filter(
-                        fn (array $entry): bool =>
-                            $scope === 'ps_diakreditasi'
-                                ? $entry['in_scope']
-                                : ! $entry['in_scope']
-                    )
-                    ->map(
-                        function (
-                            array $entry
-                        ) use (
-                            $programIndex,
-                            $year
-                        ): array {
-
-                            $row = $entry['row'];
-
-                            $program = $programIndex->get(
-                                (string) $row->id_prodi
+        if ($scopeProdiIds !== null && ! $homebaseInScope && ! $membimbingDiScope) {
+            /**
+             * Dosen tidak terkait scope yang dipilih.
+             */
+            $items = collect();
+        } else {
+            /**
+             * Satu mahasiswa dapat mempunyai beberapa record
+             * bimbingan pada tahun yang sama.
+             *
+             * Kita kelompokkan berdasarkan mahasiswa.
+             */
+            $items = collect($rows)
+                ->groupBy(
+                    fn (object $row): string =>
+                        (string) (
+                            $row->id_registrasi_mahasiswa
+                            ?: $row->id_bimbing_mahasiswa
+                        )
+                )
+                ->map(
+                    function (
+                        Collection $studentRows
+                    ) use (
+                        $dosenHomebase,
+                        $scopeProdiIds
+                    ): array {
+                        /**
+                         * Klasifikasi sama dengan summary
+                         * (isPsDiakreditasi): prodi terpilih bila
+                         * satu prodi, homebase dosen bila
+                         * fakultas/universitas.
+                         */
+                        $cocok = fn (object $row): bool =>
+                            $this->isPsDiakreditasi(
+                                (string) $row->id_prodi,
+                                $dosenHomebase,
+                                $scopeProdiIds
                             );
 
-                            return [
-                                'mahasiswa_id' =>
-                                    (string) (
-                                        $row->id_registrasi_mahasiswa
-                                        ?: $row->id_bimbing_mahasiswa
-                                    ),
+                        $inScope = $studentRows->contains($cocok);
 
-                                'nim' =>
-                                    (string) $row->nim,
+                        /**
+                         * Utamakan baris yang masuk PS yang
+                         * Diakreditasi jika ada.
+                         */
+                        $representative =
+                            $studentRows->first($cocok)
+                            ?? $studentRows->first();
 
-                                'nama_mahasiswa' =>
-                                    (string) $row->nama_mahasiswa,
+                        return [
+                            'in_scope' => $inScope,
+                            'row' => $representative,
+                        ];
+                    }
+                )
+                ->filter(
+                    fn (array $entry): bool =>
+                        $scope === 'ps_diakreditasi'
+                            ? $entry['in_scope']
+                            : ! $entry['in_scope']
+                )
+                ->map(
+                    function (
+                        array $entry
+                    ) use (
+                        $programIndex,
+                        $year
+                    ): array {
+                        $row = $entry['row'];
 
-                                'fakultas_id' =>
-                                    (string) data_get(
-                                        $program,
-                                        'fakultas_id',
-                                        ''
-                                    ),
+                        $program = $programIndex->get(
+                            (string) $row->id_prodi
+                        );
 
-                                'fakultas' =>
-                                    (string) data_get(
-                                        $program,
-                                        'fakultas',
-                                        'Belum Dipetakan'
-                                    ),
+                        return [
+                            'mahasiswa_id' =>
+                                (string) (
+                                    $row->id_registrasi_mahasiswa
+                                    ?: $row->id_bimbing_mahasiswa
+                                ),
 
-                                'program_studi_id' =>
-                                    (string) $row->id_prodi,
+                            'nim' =>
+                                (string) $row->nim,
 
-                                'program_studi' =>
-                                    (string) data_get(
-                                        $program,
-                                        'label',
-                                        ''
-                                    ),
+                            'nama_mahasiswa' =>
+                                (string) $row->nama_mahasiswa,
 
-                                'judul_tugas_akhir' =>
-                                    (string) $row->judul,
+                            'fakultas_id' =>
+                                (string) data_get(
+                                    $program,
+                                    'fakultas_id',
+                                    ''
+                                ),
 
-                                'jenis_tugas_akhir' =>
-                                    (string) $row->jenis_aktivitas,
+                            'fakultas' =>
+                                (string) data_get(
+                                    $program,
+                                    'fakultas',
+                                    'Belum Dipetakan'
+                                ),
 
-                                'tahun' => $year,
+                            'program_studi_id' =>
+                                (string) $row->id_prodi,
 
-                                'status' =>
-                                    (string) $row->status_sync,
+                            'program_studi' =>
+                                (string) data_get(
+                                    $program,
+                                    'label',
+                                    ''
+                                ),
 
-                                'pembimbing_ke' =>
-                                    (string) $row->pembimbing_ke,
+                            'judul_tugas_akhir' =>
+                                (string) $row->judul,
 
-                                'sumber_data' =>
-                                    'Pangkalan Data UNSRI (sinkronisasi lokal)',
-                            ];
-                        }
-                    )
-                    ->sortBy('nama_mahasiswa')
-                    ->values();
-            }
+                            'jenis_tugas_akhir' =>
+                                (string) $row->jenis_aktivitas,
+
+                            'tahun' => $year,
+
+                            'status' =>
+                                (string) $row->status_sync,
+
+                            'pembimbing_ke' =>
+                                (string) $row->pembimbing_ke,
+
+                            'sumber_data' =>
+                                'Pangkalan Data UNSRI (sinkronisasi lokal)',
+                        ];
+                    }
+                )
+                ->sortBy('nama_mahasiswa')
+                ->values();
+        }
 
         $namaDosen = (string) (
             DB::table('dosen_pembimbing')
@@ -516,6 +445,54 @@ class SaptoDosenPembimbingTaRepository
 
     /**
      * ============================================================
+     * VALIDASI ENTITAS SCOPE
+     * ============================================================
+     *
+     * @return array{0: ?array, 1: ?array}
+     */
+    private function resolveScopeEntities(
+        Collection $programStudis,
+        ?string $fakultasId,
+        ?string $programStudiId
+    ): array {
+        $programStudi = $programStudiId === null
+            ? null
+            : $this->programStudiById($programStudiId, $programStudis);
+
+        $fakultas = $fakultasId === null
+            ? null
+            : $this->fakultasById($fakultasId, $programStudis);
+
+        if ($programStudiId !== null && $programStudi === null) {
+            throw new HttpException(
+                400,
+                'Program studi tidak ditemukan.'
+            );
+        }
+
+        if ($fakultasId !== null && $fakultas === null) {
+            throw new HttpException(
+                400,
+                'Fakultas tidak ditemukan.'
+            );
+        }
+
+        if (
+            $programStudi !== null
+            && $fakultasId !== null
+            && (string) $programStudi['fakultas_id'] !== $fakultasId
+        ) {
+            throw new HttpException(
+                400,
+                'Program studi tidak berada dalam fakultas yang dipilih.'
+            );
+        }
+
+        return [$programStudi, $fakultas];
+    }
+
+    /**
+     * ============================================================
      * SCOPE PRODI
      * ============================================================
      *
@@ -540,7 +517,6 @@ class SaptoDosenPembimbingTaRepository
         }
 
         if ($fakultasId !== null) {
-
             return $programStudis
                 ->where(
                     'fakultas_id',
@@ -564,12 +540,12 @@ class SaptoDosenPembimbingTaRepository
      *
      * Logika:
      *
-     * 1. Ambil homebase dosen per tahun.
-     * 2. Ambil seluruh data bimbingan.
+     * 1. Ambil homebase dosen per tahun (di-cache tingkat universitas).
+     * 2. Ambil seluruh data bimbingan (di-cache tingkat universitas).
      * 3. Untuk setiap dosen+tahun:
-     *      - cek apakah homebase masuk scope.
+     *      - cek apakah homebase masuk scope atau membimbing di scope.
      *      - jika tidak -> jangan dihitung.
-     * 4. Jika mahasiswa prodi = homebase:
+     * 4. Jika mahasiswa prodi = homebase (atau prodi terpilih):
      *      PS yang Diakreditasi
      *    Jika berbeda:
      *      PS Lain di PT
@@ -578,13 +554,12 @@ class SaptoDosenPembimbingTaRepository
         array $years,
         ?array $scopeProdiIds
     ): array {
-
         if ($scopeProdiIds === []) {
             return [];
         }
 
         $cacheKey =
-            'sapto:dosen-pembimbing-ta:summary:v8:'
+            'sapto:dosen-pembimbing-ta:summary:v9:'
             . md5(
                 json_encode(
                     [
@@ -601,9 +576,8 @@ class SaptoDosenPembimbingTaRepository
                 $years,
                 $scopeProdiIds
             ): array {
-
                 /**
-                 * Homebase dosen per tahun.
+                 * Homebase dosen per tahun (ter-cache per $years).
                  */
                 $homebaseMap =
                     $this->homebaseMap(
@@ -611,7 +585,7 @@ class SaptoDosenPembimbingTaRepository
                     );
 
                 /**
-                 * Bimbingan per dosen/tahun/prodi.
+                 * Bimbingan per dosen/tahun/prodi (ter-cache per $years).
                  */
                 $bimbingan =
                     $this->bimbinganAggregate(
@@ -627,8 +601,9 @@ class SaptoDosenPembimbingTaRepository
                 $membimbingDiScope = [];
 
                 if ($scopeProdiIds !== null) {
+                    $scopeFlip = array_flip($scopeProdiIds);
                     foreach ($bimbingan as $row) {
-                        if (in_array((string) $row['id_prodi'], $scopeProdiIds, true)) {
+                        if (isset($scopeFlip[(string) $row['id_prodi']])) {
                             $membimbingDiScope[(string) $row['dosen_id']][(int) $row['tahun']] = true;
                         }
                     }
@@ -637,7 +612,6 @@ class SaptoDosenPembimbingTaRepository
                 $result = [];
 
                 foreach ($bimbingan as $row) {
-
                     $dosenId =
                         (string) $row['dosen_id'];
 
@@ -668,8 +642,8 @@ class SaptoDosenPembimbingTaRepository
                      */
                     if (
                         $scopeProdiIds !== null
-                        && !$homebaseInScope
-                        && !isset($membimbingDiScope[$dosenId][$year])
+                        && ! $homebaseInScope
+                        && ! isset($membimbingDiScope[$dosenId][$year])
                     ) {
                         continue;
                     }
@@ -680,8 +654,7 @@ class SaptoDosenPembimbingTaRepository
                         $scopeProdiIds
                     );
 
-                    if (!isset($result[$dosenId])) {
-
+                    if (! isset($result[$dosenId])) {
                         $result[$dosenId] = [
                             'dosen_id' =>
                                 $dosenId,
@@ -719,7 +692,6 @@ class SaptoDosenPembimbingTaRepository
                         (int) $row['jumlah_mahasiswa'];
 
                     if ($year === $years['ts_2']) {
-
                         $result[$dosenId]['total_ts_2']
                             += $count;
 
@@ -733,7 +705,6 @@ class SaptoDosenPembimbingTaRepository
                     }
 
                     if ($year === $years['ts_1']) {
-
                         $result[$dosenId]['total_ts_1']
                             += $count;
 
@@ -747,7 +718,6 @@ class SaptoDosenPembimbingTaRepository
                     }
 
                     if ($year === $years['ts']) {
-
                         $result[$dosenId]['total_ts']
                             += $count;
 
@@ -818,87 +788,89 @@ class SaptoDosenPembimbingTaRepository
      * BIMBINGAN AGGREGATE
      * ============================================================
      *
-     * Tidak menggunakan pembimbing_ke = 1.
-     *
-     * Artinya pembimbing ke-1 dan pembimbing ke-2 sama-sama dapat
-     * menjadi data dosen, selama dosen tersebut memenuhi aturan
-     * homebase.
+     * Di-cache di tingkat universitas berdasarkan $years agar
+     * pemanasan 97 prodi (sapto:warm --prodi) tidak mengeksekusi
+     * ulang JOIN 480rb baris berkali-kali.
      */
     private function bimbinganAggregate(
-        array $years
-    ): array {
+    array $years
+): array {
+    $ts2 = (string) $years['ts_2'];
+    $ts1 = (string) $years['ts_1'];
+    $ts0 = (string) $years['ts'];
+    $minSem = $ts2;
+    $maxSem = (string) ((int) $ts0 + 1);
+    $allowedYears = array_flip([(int) $ts2, (int) $ts1, (int) $ts0]);
 
-        $ts2 = (string) $years['ts_2'];
-        $ts1 = (string) $years['ts_1'];
-        $ts0 = (string) $years['ts'];
+    $cacheKey = 'sapto:dosen-pembimbing-ta:bimbingan-raw:v4:' . md5(json_encode([$ts2, $ts1, $ts0]));
 
-        $rows = DB::select(
-            "
-            select
-                dp.id_dosen as dosen_id,
+    return Cache::remember(
+        $cacheKey,
+        $this->cacheTtl(),
+        function () use ($minSem, $maxSem, $allowedYears): array {
+            $rows = DB::table('list_aktivitas_mahasiswa as lam')
+                ->join('dosen_pembimbing as dp', 'dp.id_aktivitas', '=', 'lam.id_aktivitas')
+                ->selectRaw("
+                    dp.id_dosen as dosen_id,
+                    MAX(dp.nama_dosen) as nama_dosen,
+                    MAX(dp.nidn) as nidn,
+                    MAX(dp.nuptk) as nuptk,
+                    SUBSTR(lam.id_semester, 1, 4) as tahun,
+                    lam.id_prodi as id_prodi,
+                    COUNT(DISTINCT dp.id_registrasi_mahasiswa) as jumlah_mahasiswa
+                ")
+                ->whereNotNull('lam.id_semester')
+                ->where('lam.id_semester', '>=', $minSem)
+                ->where('lam.id_semester', '<', $maxSem)
+                ->whereNotNull('dp.id_dosen')
+                ->where('dp.id_dosen', '<>', '')
+                ->whereNotNull('lam.id_prodi')
+                ->where('lam.id_prodi', '<>', '')
+                ->where(function ($q): void {
+                    $q->where('dp.jenis_aktivitas', 'like', '%tugas akhir%')
+                        ->orWhere('dp.jenis_aktivitas', 'like', '%Tugas Akhir%')
+                        ->orWhere('dp.jenis_aktivitas', 'like', '%skripsi%')
+                        ->orWhere('dp.jenis_aktivitas', 'like', '%Skripsi%')
+                        ->orWhere('dp.jenis_aktivitas', 'like', '%tesis%')
+                        ->orWhere('dp.jenis_aktivitas', 'like', '%Tesis%')
+                        ->orWhere('dp.jenis_aktivitas', 'like', '%disertasi%')
+                        ->orWhere('dp.jenis_aktivitas', 'like', '%Disertasi%')
+                        ->orWhere('dp.jenis_aktivitas', 'like', '%laporan akhir studi%')
+                        ->orWhere('dp.jenis_aktivitas', 'like', '%Laporan Akhir Studi%');
+                })
+                ->where(function ($q): void {
+                    $q->whereNull('lam.judul')
+                        ->orWhere(function ($sub): void {
+                            $sub->where('lam.judul', 'not like', 'kerja prakt%')
+                                ->where('lam.judul', 'not like', 'Kerja Prakt%')
+                                ->whereRaw("LOWER(TRIM(lam.judul)) <> 'pkl'");
+                        });
+                })
+                ->groupByRaw("dp.id_dosen, SUBSTR(lam.id_semester, 1, 4), lam.id_prodi")
+                ->get();
 
-                max(dp.nama_dosen) as nama_dosen,
+            $result = [];
+            foreach ($rows as $row) {
+                $year = (int) ($row->tahun ?? 0);
+                if (! isset($allowedYears[$year])) {
+                    continue;
+                }
 
-                max(dp.nidn) as nidn,
+                $result[] = [
+                    'dosen_id' => (string) $row->dosen_id,
+                    'nama_dosen' => (string) ($row->nama_dosen ?? ''),
+                    'nidn' => $row->nidn,
+                    'nuptk' => $row->nuptk,
+                    'tahun' => $year,
+                    'id_prodi' => (string) $row->id_prodi,
+                    'jumlah_mahasiswa' => (int) ($row->jumlah_mahasiswa ?? 0),
+                ];
+            }
 
-                max(dp.nuptk) as nuptk,
-
-                substr(lam.id_semester, 1, 4) as tahun,
-
-                lam.id_prodi as id_prodi,
-
-                count(
-                    distinct dp.id_registrasi_mahasiswa
-                ) as jumlah_mahasiswa
-
-            from dosen_pembimbing dp
-
-            inner join list_aktivitas_mahasiswa lam
-                on lam.id_aktivitas = dp.id_aktivitas
-
-            where {$this->thesisFilterSql()}
-
-              and substr(lam.id_semester, 1, 4)
-                  in (?, ?, ?)
-
-            group by
-                dp.id_dosen,
-                substr(lam.id_semester, 1, 4),
-                lam.id_prodi
-            ",
-            [
-                $ts2,
-                $ts1,
-                $ts0,
-            ]
-        );
-
-        return array_map(
-            fn (object $row): array => [
-                'dosen_id' =>
-                    (string) $row->dosen_id,
-
-                'nama_dosen' =>
-                    $row->nama_dosen,
-
-                'nidn' =>
-                    $row->nidn,
-
-                'nuptk' =>
-                    $row->nuptk,
-
-                'tahun' =>
-                    (int) $row->tahun,
-
-                'id_prodi' =>
-                    (string) $row->id_prodi,
-
-                'jumlah_mahasiswa' =>
-                    (int) $row->jumlah_mahasiswa,
-            ],
-            $rows
-        );
-    }
+            return $result;
+        }
+    );
+}
 
     /**
      * ============================================================
@@ -917,79 +889,70 @@ class SaptoDosenPembimbingTaRepository
     private function homebaseMap(
         array $years
     ): array {
-
-        $years = array_values(
+        $yearInts = array_values(
             array_unique(
                 array_map(
-                    fn ($year): string => (string) $year,
+                    fn ($year): int => (int) $year,
                     $years
                 )
             )
         );
+        sort($yearInts);
 
-        if ($years === []) {
+        if ($yearInts === []) {
             return [];
         }
 
-        $placeholders =
-            implode(
-                ',',
-                array_fill(
-                    0,
-                    count($years),
-                    '?'
-                )
-            );
+        $yearStrings = array_map('strval', $yearInts);
+        $yearSet = array_flip($yearInts);
+        $cacheKey = 'sapto:dosen-pembimbing-ta:homebase-map:v3:'.md5(json_encode($yearStrings));
 
-        $rows = DB::select(
-            "
-            select
-                id_dosen,
-                id_prodi,
-                substr(nama_tahun_ajaran, 1, 4) as tahun
+        return Cache::remember(
+            $cacheKey,
+            $this->cacheTtl(),
+            function () use ($yearStrings, $yearSet): array {
+                $rows = DB::table('list_penugasan_dosen')
+                    ->select(['id_dosen', 'id_prodi', 'nama_tahun_ajaran'])
+                    ->where('a_sp_homebase', '1')
+                    ->whereNotNull('id_dosen')
+                    ->where('id_dosen', '<>', '')
+                    ->whereNotNull('id_prodi')
+                    ->where('id_prodi', '<>', '')
+                    ->where(function ($q) use ($yearStrings): void {
+                        foreach ($yearStrings as $idx => $y) {
+                            if ($idx === 0) {
+                                $q->where('nama_tahun_ajaran', 'like', $y.'%');
+                            } else {
+                                $q->orWhere('nama_tahun_ajaran', 'like', $y.'%');
+                            }
+                        }
+                    })
+                    ->get();
 
-            from list_penugasan_dosen
+                $map = [];
 
-            where a_sp_homebase = '1'
+                foreach ($rows as $row) {
+                    $year = (int) substr(trim((string) ($row->nama_tahun_ajaran ?? '')), 0, 4);
+                    if (! isset($yearSet[$year])) {
+                        continue;
+                    }
 
-              and substr(nama_tahun_ajaran, 1, 4)
-                  in ({$placeholders})
+                    $dosenId = trim((string) ($row->id_dosen ?? ''));
+                    $prodiId = trim((string) ($row->id_prodi ?? ''));
+                    if ($dosenId === '' || $prodiId === '') {
+                        continue;
+                    }
 
-              and id_dosen is not null
+                    $map[$dosenId][$year] ??= [];
 
-              and id_prodi is not null
-            ",
-            $years
-        );
+                    if (! in_array($prodiId, $map[$dosenId][$year], true)) {
+                        $map[$dosenId][$year][] = $prodiId;
+                    }
+                }
 
-        $map = [];
-
-        foreach ($rows as $row) {
-
-            $dosenId =
-                (string) $row->id_dosen;
-
-            $year =
-                (int) $row->tahun;
-
-            $prodiId =
-                (string) $row->id_prodi;
-
-            $map[$dosenId][$year] ??= [];
-
-            if (
-                !in_array(
-                    $prodiId,
-                    $map[$dosenId][$year],
-                    true
-                )
-            ) {
-                $map[$dosenId][$year][] =
-                    $prodiId;
+                return $map;
             }
-        }
-
-        return $map;
+        );
     }
 
     /**
@@ -1001,45 +964,59 @@ class SaptoDosenPembimbingTaRepository
         string $dosenId,
         int $year
     ): array {
+        $yearStr = (string) $year;
 
-        return DB::select(
-            "
-            select distinct
+        $rows = DB::table('dosen_pembimbing as dp')
+            ->join('list_aktivitas_mahasiswa as lam', 'lam.id_aktivitas', '=', 'dp.id_aktivitas')
+            ->select([
+                'dp.id_registrasi_mahasiswa',
+                'dp.id_bimbing_mahasiswa',
+                'dp.nim',
+                'dp.nama_mahasiswa',
+                'dp.jenis_aktivitas',
+                'dp.pembimbing_ke',
+                'lam.id_prodi',
+                'lam.id_semester',
+                'lam.judul',
+                'lam.status_sync',
+            ])
+            ->where('dp.id_dosen', $dosenId)
+            ->where('lam.id_semester', 'like', $yearStr.'%')
+            ->get();
 
-                dp.id_registrasi_mahasiswa,
+        $result = [];
+        $seen = [];
 
-                dp.id_bimbing_mahasiswa,
+        foreach ($rows as $row) {
+            if (! $this->isThesisRecord((string) ($row->jenis_aktivitas ?? ''), (string) ($row->judul ?? ''))) {
+                continue;
+            }
 
-                dp.nim,
+            $rowYear = (int) substr(trim((string) ($row->id_semester ?? '')), 0, 4);
+            if ($rowYear !== $year) {
+                continue;
+            }
 
-                dp.nama_mahasiswa,
+            $dedupKey = implode('|', [
+                (string) ($row->id_registrasi_mahasiswa ?? ''),
+                (string) ($row->id_bimbing_mahasiswa ?? ''),
+                (string) ($row->nim ?? ''),
+                (string) ($row->nama_mahasiswa ?? ''),
+                (string) ($row->jenis_aktivitas ?? ''),
+                (string) ($row->pembimbing_ke ?? ''),
+                (string) ($row->id_prodi ?? ''),
+                (string) ($row->judul ?? ''),
+                (string) ($row->status_sync ?? ''),
+            ]);
+            if (isset($seen[$dedupKey])) {
+                continue;
+            }
+            $seen[$dedupKey] = true;
 
-                dp.jenis_aktivitas,
+            $result[] = $row;
+        }
 
-                dp.pembimbing_ke,
-
-                lam.id_prodi,
-
-                lam.judul,
-
-                lam.status_sync
-
-            from dosen_pembimbing dp
-
-            inner join list_aktivitas_mahasiswa lam
-                on lam.id_aktivitas = dp.id_aktivitas
-
-            where dp.id_dosen = ?
-
-              and substr(lam.id_semester, 1, 4) = ?
-
-              and {$this->thesisFilterSql()}
-            ",
-            [
-                $dosenId,
-                (string) $year,
-            ]
-        );
+        return $result;
     }
 
     /**
@@ -1050,47 +1027,32 @@ class SaptoDosenPembimbingTaRepository
     public function availableYears(): array
     {
         return Cache::remember(
-            'sapto:dosen-pembimbing-ta:years:v2',
+            'sapto:dosen-pembimbing-ta:years:v3',
             $this->cacheTtl(),
             function (): array {
+                $rows = DB::table('list_aktivitas_mahasiswa as lam')
+                    ->join('dosen_pembimbing as dp', 'dp.id_aktivitas', '=', 'lam.id_aktivitas')
+                    ->select(['lam.id_semester', 'dp.jenis_aktivitas', 'lam.judul'])
+                    ->whereNotNull('lam.id_semester')
+                    ->where('lam.id_semester', '<>', '')
+                    ->distinct()
+                    ->get();
 
-                $rows = DB::select(
-                    "
-                    select distinct
-                        substr(
-                            lam.id_semester,
-                            1,
-                            4
-                        ) as thn
+                $years = [];
+                foreach ($rows as $row) {
+                    if (! $this->isThesisRecord((string) ($row->jenis_aktivitas ?? ''), (string) ($row->judul ?? ''))) {
+                        continue;
+                    }
 
-                    from dosen_pembimbing dp
+                    $thn = (int) substr(trim((string) ($row->id_semester ?? '')), 0, 4);
+                    if ($thn >= 2000 && $thn <= 2100) {
+                        $years[$thn] = $thn;
+                    }
+                }
 
-                    inner join list_aktivitas_mahasiswa lam
-                        on lam.id_aktivitas =
-                           dp.id_aktivitas
+                rsort($years, SORT_NUMERIC);
 
-                    where {$this->thesisFilterSql()}
-
-                      and lam.id_semester is not null
-
-                      and lam.id_semester <> ''
-
-                    order by thn desc
-                    "
-                );
-
-                return array_values(
-                    array_filter(
-                        array_map(
-                            fn (object $row): int =>
-                                (int) $row->thn,
-                            $rows
-                        ),
-                        fn (int $year): bool =>
-                            $year >= 2000
-                            && $year <= 2100
-                    )
-                );
+                return array_values($years);
             }
         );
     }
@@ -1100,44 +1062,25 @@ class SaptoDosenPembimbingTaRepository
      * FILTER TUGAS AKHIR
      * ============================================================
      */
-    private function thesisFilterSql(): string
+    private function isThesisRecord(string $jenisAktivitas, string $judul): bool
     {
-        return "
-            (
-                lower(dp.jenis_aktivitas)
-                    like '%tugas akhir%'
+        $jenis = mb_strtolower(trim($jenisAktivitas));
+        $matchesJenis = str_contains($jenis, 'tugas akhir')
+            || str_contains($jenis, 'skripsi')
+            || str_contains($jenis, 'tesis')
+            || str_contains($jenis, 'disertasi')
+            || str_contains($jenis, 'laporan akhir studi');
 
-                or lower(dp.jenis_aktivitas)
-                    like '%skripsi%'
+        if (! $matchesJenis) {
+            return false;
+        }
 
-                or lower(dp.jenis_aktivitas)
-                    like '%tesis%'
+        $judulNorm = mb_strtolower(trim(preg_replace('/\s+/', ' ', $judul) ?? $judul));
+        if ($judulNorm === 'pkl' || str_starts_with($judulNorm, 'kerja prakt')) {
+            return false;
+        }
 
-                or lower(dp.jenis_aktivitas)
-                    like '%disertasi%'
-
-                or lower(dp.jenis_aktivitas)
-                    like '%laporan akhir studi%'
-            )
-
-            and lower(
-                trim(
-                    coalesce(
-                        lam.judul,
-                        ''
-                    )
-                )
-            ) not like 'kerja prakt%'
-
-            and lower(
-                trim(
-                    coalesce(
-                        lam.judul,
-                        ''
-                    )
-                )
-            ) <> 'pkl'
-        ";
+        return true;
     }
 
     /**
@@ -1181,7 +1124,6 @@ class SaptoDosenPembimbingTaRepository
         string $id,
         ?Collection $programStudis = null
     ): ?array {
-
         $programStudi =
             ($programStudis ?? $this->client->programStudis())
                 ->first(
@@ -1280,7 +1222,6 @@ class SaptoDosenPembimbingTaRepository
     private function totals(
         array $rows
     ): array {
-
         $totals = [
             'ps_diakreditasi' =>
                 $this->blankYearCounts(),
@@ -1290,7 +1231,6 @@ class SaptoDosenPembimbingTaRepository
         ];
 
         foreach ($rows as $row) {
-
             foreach (
                 [
                     'ts_2',
@@ -1298,7 +1238,6 @@ class SaptoDosenPembimbingTaRepository
                     'ts'
                 ] as $yearKey
             ) {
-
                 $totals[
                     'ps_diakreditasi'
                 ][$yearKey]

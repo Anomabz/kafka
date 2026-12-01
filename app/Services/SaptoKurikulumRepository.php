@@ -84,17 +84,30 @@ class SaptoKurikulumRepository
     private function kurikulumBerlaku(string $prodiId, int $ts): ?array
     {
         return Cache::remember(
-            'sapto:kurikulum:versi:v2:'.md5($prodiId.'|'.$ts),
+            'sapto:kurikulum:versi:v3:'.md5($prodiId.'|'.$ts),
             $this->cacheTtl(),
             function () use ($prodiId, $ts): ?array {
-                $row = DB::table('list_kurikulum')
+                $maxSemester = $ts * 10 + 2;
+
+                $rows = DB::table('list_kurikulum')
                     ->select('id_kurikulum', 'nama_kurikulum', 'id_semester', 'semester_mulai_berlaku', 'jumlah_sks_lulus')
                     ->where('id_prodi', $prodiId)
-                    ->whereRaw('cast(id_semester as unsigned) <= ?', [$ts * 10 + 2])
-                    ->orderByRaw('cast(id_semester as unsigned) desc')
-                    ->first();
+                    ->whereNotNull('id_semester')
+                    ->where('id_semester', '<>', '')
+                    ->get();
 
-                return $row === null ? null : (array) $row;
+                $best = null;
+                $bestSem = -1;
+
+                foreach ($rows as $row) {
+                    $semNum = (int) preg_replace('/\D+/', '', (string) ($row->id_semester ?? ''));
+                    if ($semNum > 0 && $semNum <= $maxSemester && $semNum > $bestSem) {
+                        $bestSem = $semNum;
+                        $best = (array) $row;
+                    }
+                }
+
+                return $best;
             },
         );
     }
@@ -103,41 +116,54 @@ class SaptoKurikulumRepository
     private function mataKuliah(string $kurikulumId): array
     {
         return Cache::remember(
-            'sapto:kurikulum:matkul:v5:'.md5($kurikulumId),
+            'sapto:kurikulum:matkul:v6:'.md5($kurikulumId),
             $this->cacheTtl(),
             function () use ($kurikulumId): array {
-                // RPS dihitung sekali sebagai subquery agregat; menghitung per
-                // baris (correlated) memaksa scan rencana_pembelajaran 93rb
-                // baris berulang kali untuk tiap mata kuliah.
-                $rps = DB::table('rencana_pembelajaran')
-                    ->selectRaw('id_matkul, count(*) as pertemuan')
-                    ->groupBy('id_matkul');
-
-                $rows = DB::table('matkul_kurikulum as mk')
-                    ->leftJoinSub($rps, 'rps', fn ($join) => $join->on('rps.id_matkul', '=', 'mk.id_matkul'))
-                    ->where('mk.id_kurikulum', $kurikulumId)
-                    ->orderByRaw('cast(mk.semester as unsigned)')
-                    ->orderBy('mk.kode_mata_kuliah')
+                $mkRows = DB::table('matkul_kurikulum')
+                    ->where('id_kurikulum', $kurikulumId)
                     ->get([
-                        'mk.id_prodi', 'mk.semester', 'mk.kode_mata_kuliah', 'mk.nama_mata_kuliah', 'mk.nama_program_studi',
-                        'mk.sks_mata_kuliah', 'mk.sks_tatap_muka', 'mk.sks_praktek', 'mk.sks_praktek_lapangan',
-                        'mk.sks_simulasi', 'mk.apakah_wajib', 'rps.pertemuan',
+                        'id_matkul', 'id_prodi', 'semester', 'kode_mata_kuliah', 'nama_mata_kuliah',
+                        'nama_program_studi', 'sks_mata_kuliah', 'sks_tatap_muka', 'sks_praktek',
+                        'sks_praktek_lapangan', 'sks_simulasi', 'apakah_wajib',
                     ]);
 
-                $rpsLain = $this->rpsKurikulumLain((string) ($rows->first()->id_prodi ?? ''), $kurikulumId);
+                if ($mkRows->isEmpty()) {
+                    return [];
+                }
 
-                return $rows->values()->map(function (object $row, int $i) use ($rpsLain): array {
+                $matkulIds = $mkRows->pluck('id_matkul')
+                    ->filter(fn ($id): bool => $id !== null && (string) $id !== '')
+                    ->map(fn ($id): string => (string) $id)
+                    ->unique()
+                    ->values()
+                    ->all();
+
+                $rpsSendiri = [];
+                foreach (array_chunk($matkulIds, 1000) as $chunk) {
+                    $idsWithRps = DB::table('rencana_pembelajaran')
+                        ->whereIn('id_matkul', $chunk)
+                        ->distinct()
+                        ->pluck('id_matkul');
+
+                    foreach ($idsWithRps as $idMk) {
+                        $rpsSendiri[(string) $idMk] = true;
+                    }
+                }
+
+                $prodiId = (string) ($mkRows->first()->id_prodi ?? '');
+                $rpsLain = $this->rpsKurikulumLain($prodiId, $kurikulumId);
+
+                $mapped = $mkRows->map(function (object $row) use ($rpsSendiri, $rpsLain): array {
                     $praktikum = $this->angka($row->sks_praktek)
                         + $this->angka($row->sks_praktek_lapangan)
                         + $this->angka($row->sks_simulasi);
 
-                    // RPS milik mata kuliah ini sendiri ATAU mata kuliah berkode
-                    // sama di kurikulum lain prodi ini -> "✓".
-                    $adaRps = (int) ($row->pertemuan ?? 0) > 0
+                    $idMk = (string) ($row->id_matkul ?? '');
+                    $adaRps = ($idMk !== '' && isset($rpsSendiri[$idMk]))
                         || isset($rpsLain[$this->kunciKode($row->kode_mata_kuliah)]);
 
                     return [
-                        'no' => $i + 1,
+                        '_semester_num' => (int) preg_replace('/\D+/', '', (string) ($row->semester ?? '')),
                         'semester' => (string) $row->semester,
                         'kode_mata_kuliah' => (string) $row->kode_mata_kuliah,
                         'nama_mata_kuliah' => (string) $row->nama_mata_kuliah,
@@ -155,6 +181,18 @@ class SaptoKurikulumRepository
                         'unit_penyelenggara' => (string) $row->nama_program_studi,
                     ];
                 })->all();
+
+                usort($mapped, static fn (array $a, array $b): int =>
+                    [$a['_semester_num'], (string) $a['kode_mata_kuliah'], (string) $a['nama_mata_kuliah']]
+                    <=> [$b['_semester_num'], (string) $b['kode_mata_kuliah'], (string) $b['nama_mata_kuliah']]
+                );
+
+                return array_values(array_map(function (array $item, int $i): array {
+                    unset($item['_semester_num']);
+                    $item['no'] = $i + 1;
+
+                    return $item;
+                }, $mapped, array_keys($mapped)));
             },
         );
     }
@@ -170,15 +208,43 @@ class SaptoKurikulumRepository
             return [];
         }
 
-        $result = [];
+        $otherMatkulRows = DB::table('matkul_kurikulum')
+            ->select(['id_matkul', 'kode_mata_kuliah'])
+            ->where('id_prodi', $prodiId)
+            ->where('id_kurikulum', '<>', $kurikulumId)
+            ->whereNotNull('id_matkul')
+            ->where('id_matkul', '<>', '')
+            ->get();
 
-        foreach (DB::table('rencana_pembelajaran as r')
-            ->join('matkul_kurikulum as m', 'm.id_matkul', '=', 'r.id_matkul')
-            ->where('m.id_prodi', $prodiId)
-            ->where('m.id_kurikulum', '<>', $kurikulumId)
-            ->distinct()
-            ->pluck('m.kode_mata_kuliah') as $kode) {
-            $result[$this->kunciKode($kode)] = true;
+        if ($otherMatkulRows->isEmpty()) {
+            return [];
+        }
+
+        $kodeByMatkulId = [];
+        foreach ($otherMatkulRows as $row) {
+            $kode = $this->kunciKode($row->kode_mata_kuliah);
+            if ($kode !== '') {
+                $kodeByMatkulId[(string) $row->id_matkul] = $kode;
+            }
+        }
+
+        if ($kodeByMatkulId === []) {
+            return [];
+        }
+
+        $result = [];
+        foreach (array_chunk(array_keys($kodeByMatkulId), 1000) as $chunk) {
+            $foundIds = DB::table('rencana_pembelajaran')
+                ->whereIn('id_matkul', $chunk)
+                ->distinct()
+                ->pluck('id_matkul');
+
+            foreach ($foundIds as $idMk) {
+                $kode = $kodeByMatkulId[(string) $idMk] ?? null;
+                if ($kode !== null) {
+                    $result[$kode] = true;
+                }
+            }
         }
 
         return $result;
@@ -270,19 +336,30 @@ class SaptoKurikulumRepository
     /** @return array<int, int> */
     public function availableYears(): array
     {
-        return Cache::remember('sapto:kurikulum:years:v1', $this->cacheTtl(), function (): array {
-            $years = DB::table('list_kurikulum')
-                ->selectRaw('distinct substr(id_semester,1,4) as thn')
-                ->whereRaw("id_semester <> ''")
-                ->pluck('thn')
-                ->map(fn (mixed $t): int => (int) $t)
-                ->filter(fn (int $t): bool => $t >= 2000 && $t <= (int) date('Y') + 1)
-                ->sortDesc()
-                ->values()
-                ->all();
+        return Cache::remember('sapto:kurikulum:years:v2', $this->cacheTtl(), function (): array {
+            $semesters = DB::table('list_kurikulum')
+                ->whereNotNull('id_semester')
+                ->where('id_semester', '<>', '')
+                ->distinct()
+                ->pluck('id_semester');
 
-            return $years;
+            $years = [];
+            foreach ($semesters as $sem) {
+                $thn = (int) substr(trim((string) $sem), 0, 4);
+                if ($thn >= 2000 && $thn <= (int) date('Y') + 1) {
+                    $years[$thn] = $thn;
+                }
+            }
+
+            rsort($years, SORT_NUMERIC);
+
+            return array_values($years);
         });
+    }
+
+    private function cacheTtl(): int
+    {
+        return max(1, (int) config('services.pangkalan_data.cache_ttl', 3600));
     }
 
     private function angka(mixed $nilai): float
